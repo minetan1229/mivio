@@ -108,8 +108,11 @@ static int32_t extract_rotation_degrees(const AVStream *stream) {
         data = sd->data;
         size = sd->size;
     }
-#else
-    data = av_stream_get_side_data(stream, AV_PKT_DATA_DISPLAYMATRIX, &size);
+#endif
+#if LIBAVFORMAT_VERSION_MAJOR < 62
+    if (data == NULL) {
+        data = av_stream_get_side_data(stream, AV_PKT_DATA_DISPLAYMATRIX, &size);
+    }
 #endif
     if (data != NULL && size >= 9 * sizeof(int32_t)) {
         double theta = av_display_rotation_get((const int32_t *)data);
