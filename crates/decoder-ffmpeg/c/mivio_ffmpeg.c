@@ -76,17 +76,7 @@ void mivio_ff_init(void) {
     av_log_set_level(AV_LOG_QUIET);
 }
 
-static int32_t extract_rotation_degrees(const AVStream *stream) {
-    size_t size = 0;
-    const uint8_t *data = av_stream_get_side_data(stream, AV_PKT_DATA_DISPLAYMATRIX, &size);
-    if (data == NULL || size < 9 * sizeof(int32_t)) {
-        return 0;
-    }
-    double theta = av_display_rotation_get((const int32_t *)data);
-    if (isnan(theta)) {
-        return 0;
-    }
-    int32_t deg = (int32_t)llround(-theta);
+static int32_t normalize_quadrant_degrees(int32_t deg) {
     deg = ((deg % 360) + 360) % 360;
     if (deg >= 45 && deg < 135) {
         return 90;
@@ -96,6 +86,22 @@ static int32_t extract_rotation_degrees(const AVStream *stream) {
     }
     if (deg >= 225 && deg < 315) {
         return 270;
+    }
+    return 0;
+}
+
+static int32_t extract_rotation_degrees(const AVStream *stream) {
+    size_t size = 0;
+    const uint8_t *data = av_stream_get_side_data(stream, AV_PKT_DATA_DISPLAYMATRIX, &size);
+    if (data != NULL && size >= 9 * sizeof(int32_t)) {
+        double theta = av_display_rotation_get((const int32_t *)data);
+        if (!isnan(theta)) {
+            return normalize_quadrant_degrees((int32_t)llround(theta));
+        }
+    }
+    AVDictionaryEntry *tag = av_dict_get(stream->metadata, "rotate", NULL, 0);
+    if (tag != NULL && tag->value != NULL) {
+        return normalize_quadrant_degrees((int32_t)strtol(tag->value, NULL, 10));
     }
     return 0;
 }
@@ -439,16 +445,15 @@ int32_t mivio_ff_decode_from_seek(
     h->cancel_ptr = cancel_ptr;
 
     int seek_ret;
-    if (seek_to_start != 0) {
-        seek_ret = avformat_seek_file(h->fmt_ctx, h->video_stream_index, INT64_MIN, seek_pts, seek_pts, 0);
-        if (seek_ret < 0) {
-            seek_ret = av_seek_frame(h->fmt_ctx, h->video_stream_index, seek_pts, AVSEEK_FLAG_BACKWARD);
-        }
+    if (seek_to_start == 2) {
+        seek_ret = av_seek_frame(h->fmt_ctx, -1, 0, AVSEEK_FLAG_BYTE);
+    } else if (seek_to_start == 1) {
+        seek_ret = avformat_seek_file(h->fmt_ctx, h->video_stream_index, INT64_MIN, seek_pts, seek_pts, AVSEEK_FLAG_BACKWARD);
     } else {
         seek_ret = av_seek_frame(h->fmt_ctx, h->video_stream_index, seek_pts, AVSEEK_FLAG_BACKWARD);
     }
     if (seek_ret < 0) {
-        av_seek_frame(h->fmt_ctx, -1, 0, AVSEEK_FLAG_BACKWARD);
+        av_seek_frame(h->fmt_ctx, h->video_stream_index, seek_pts, AVSEEK_FLAG_BACKWARD);
     }
     avcodec_flush_buffers(h->codec_ctx);
 

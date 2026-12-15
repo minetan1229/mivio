@@ -329,14 +329,18 @@ impl FrameDecoder for FfmpegDecoder {
             .ok_or_else(|| DecodeError::DecodeFailed("Target frame out of bounds".to_string()))?;
 
         let mut attempt_kf = keyframe_index.min(target_index);
-        for attempt in 0..2 {
+        for attempt in 0..3 {
             if cancel.load(Ordering::Acquire) {
                 return Err(DecodeError::Cancelled);
             }
             let seek_entry = index.entry(attempt_kf).ok_or_else(|| {
                 DecodeError::DecodeFailed("Keyframe index out of bounds".to_string())
             })?;
-            let seek_to_start = i32::from(attempt_kf == 0 || attempt == 1);
+            let seek_to_start = match attempt {
+                0 => i32::from(attempt_kf == 0),
+                1 => 1,
+                _ => 2,
+            };
 
             let mut collector = DecodeCollector {
                 index,
@@ -370,11 +374,8 @@ impl FrameDecoder for FfmpegDecoder {
             if collector.reached_target {
                 return Ok(collector.collected);
             }
-            if attempt_kf == 0 {
-                if !collector.collected.is_empty() {
-                    return Ok(collector.collected);
-                }
-                break;
+            if attempt == 2 && !collector.collected.is_empty() {
+                return Ok(collector.collected);
             }
             attempt_kf = 0;
         }
