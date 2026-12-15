@@ -129,6 +129,47 @@ fn generate_oracle_video(output: &Path, frame_count: usize, extra_args: &[&str])
     );
 }
 
+fn mux_with_rotation(src: &Path, dst: &Path, deg_str: &str) {
+    let st = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-loglevel",
+            "error",
+            "-display_rotation",
+            deg_str,
+            "-i",
+            src.to_str().unwrap(),
+            "-c",
+            "copy",
+            dst.to_str().unwrap(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    if st.success() {
+        return;
+    }
+    let st_legacy = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-loglevel",
+            "error",
+            "-i",
+            src.to_str().unwrap(),
+            "-c",
+            "copy",
+            "-metadata:s:v:0",
+            &format!("rotate={deg_str}"),
+            dst.to_str().unwrap(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(st_legacy.success());
+}
+
 fn decode_single_index(
     decoder: &mut FfmpegDecoder,
     index: &mivio_core::index::FrameIndexTable,
@@ -333,22 +374,7 @@ fn oracle_rotated_odd_sar_cover_art_and_negative_cases() {
         .unwrap();
     assert!(st.success());
     let rot_mp4 = dir.file("rotated_90.mp4");
-    let st = Command::new("ffmpeg")
-        .args([
-            "-y",
-            "-i",
-            rot_src.to_str().unwrap(),
-            "-c",
-            "copy",
-            "-metadata:s:v:0",
-            "rotate=90",
-            rot_mp4.to_str().unwrap(),
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .unwrap();
-    assert!(st.success());
+    mux_with_rotation(&rot_src, &rot_mp4, "90");
 
     let cancel = AtomicBool::new(false);
     let mut dec_rot = FfmpegDecoder::open(&rot_mp4).unwrap();
@@ -574,22 +600,7 @@ fn oracle_rotation_quadrant_orientation_corrupt_and_cancel() {
 
     for (deg_str, exp_w, exp_h) in [("90", 16u32, 32u32), ("180", 32, 16), ("270", 16, 32)] {
         let out_mp4 = dir.file(&format!("quad_rot_{deg_str}.mp4"));
-        let st = Command::new("ffmpeg")
-            .args([
-                "-y",
-                "-loglevel",
-                "error",
-                "-i",
-                base_mp4.to_str().unwrap(),
-                "-c",
-                "copy",
-                "-metadata:s:v:0",
-                &format!("rotate={deg_str}"),
-                out_mp4.to_str().unwrap(),
-            ])
-            .status()
-            .unwrap();
-        assert!(st.success());
+        mux_with_rotation(&base_mp4, &out_mp4, deg_str);
 
         let mut d = FfmpegDecoder::open(&out_mp4).unwrap();
         let (meta, idx) = d.scan_index(&cancel, &mut |_, _| {}).unwrap();
