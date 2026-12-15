@@ -1,0 +1,8 @@
+/target/
+**/*.rs.bk
+*.pdb
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+.agent_board/

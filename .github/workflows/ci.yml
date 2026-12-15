@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  guard-and-lint:
+    name: Guardrails, Format & Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify comment checker unit tests
+        run: python3 -m unittest discover -s tools -p "test_*.py" -v
+      - name: Enforce zero code comments
+        run: python3 tools/check_no_comments.py
+      - name: Install FFmpeg dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libclang-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo fmt --all -- --check
+      - name: Run clippy with warnings as errors
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test-linux:
+    name: Core & Synthetic Oracle Tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install FFmpeg runtime and dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg pkg-config libclang-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run full workspace tests
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo test --workspace -- --nocapture
+
+  build-and-test-windows:
+    name: Windows Portable Build & Tests
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: "-C target-feature=+crt-static"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Enforce zero code comments
+        run: python tools/check_no_comments.py
+      - name: Build and test Windows target
+        if: hashFiles('Cargo.toml') != ''
+        shell: pwsh
+        run: |
+          cargo test --workspace
+          cargo build --release -p mivio

@@ -1,0 +1,76 @@
+<p align="center">
+  <img src="assets/logo.svg" alt="mivio" width="240" />
+</p>
+
+<p align="center">
+  <strong>Deterministic frame-by-frame video measurement player for Windows</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/minetan1229/mivio/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/minetan1229/mivio/ci.yml?label=CI&style=flat-square" alt="CI" /></a>
+  <a href="https://github.com/minetan1229/mivio/releases"><img src="https://img.shields.io/github/v/release/minetan1229/mivio?style=flat-square&color=D4F238" alt="Release" /></a>
+  <img src="https://img.shields.io/badge/platform-Windows-16181C?style=flat-square" alt="Platform: Windows" />
+  <img src="https://img.shields.io/badge/built%20with-Rust-16181C?style=flat-square&logo=rust" alt="Built with Rust" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-16181C?style=flat-square" alt="License" /></a>
+</p>
+
+`mivio` is a lightweight, zero-runtime-dependency Windows desktop application for inspecting and measuring video frames with exact PTS-ordered indexing and integer rational time math.
+
+## Features
+
+- **Exact Frame Stepping**: PTS-ascending 0-based indexing across CFR, VFR, B-frame, Long-GOP, and rotated smartphone videos with `O(1)` backward stepping inside a 512 MiB byte-budgeted LRU cache.
+- **Precision Time Measurement**: `i128` rational timestamp math (no floating-point drift), adaptive ms/µs precision, custom reference marker `T0` (`Δf` / `Δt`), per-frame interval `dt`, and automatic `CFR` / `VFR` / `DROP` / `DUP` detection.
+- **Optical-Instrument UI**: Achromatic dark workspace (`#0D0E10`) with `Optic Volt (#D4F238)` precision markers, physical 1:1 pixel zoom, cursor-centered zoom/pan, and background-loaded startup that settles to 0% idle CPU.
+- **One-Key Evidence Export**: Lossless PNG frame save, opaque RGBA clipboard copy, and 11-column TSV/CSV measurement row copy.
+- **Portable Windows Distribution**: Statically linked CRT (`+crt-static`) with bundled UCRT-only LGPL FFmpeg DLLs—extract and run with no VC++ Redistributable required.
+
+## Quick Start
+
+1. Download the latest `mivio-windows-x64.zip` from [Releases](https://github.com/minetan1229/mivio/releases).
+2. Extract all files into a folder (keep the bundled FFmpeg `.dll` files next to `mivio.exe`).
+3. Run `mivio.exe`, drag and drop a video, or launch directly from the command line:
+
+```powershell
+mivio.exe path\to\capture.mp4
+```
+
+## Keybindings
+
+| Action | Primary | Secondary / Mouse |
+| :--- | :--- | :--- |
+| Step ±1 frame | `Right` / `Left` | `.` / `,` |
+| Step ±10 frames | `Shift+Right` / `Shift+Left` | — |
+| First / Last frame | `Home` / `End` | — |
+| Jump to frame | `Ctrl+G` | `G` |
+| Play / Pause | `Space` | — |
+| Set / Clear / Jump `T0` | `T` / `Shift+T` / `Ctrl+T` | — |
+| Zoom In / Out | `+` (`=`) / `-` | Mouse wheel |
+| Pan | — | Left / Middle drag |
+| Fit / 100% Physical | `F` (`Ctrl+0`) / `1` (`Ctrl+1`) | — |
+| Save PNG | `Ctrl+S` | — |
+| Copy TSV / CSV / Image | `Ctrl+C` / `Ctrl+Alt+C` / `Ctrl+Shift+C` | — |
+| Toggle HUD / Detail Panel | `H` / `D` (`Tab`) | — |
+| Open File / Cancel | `Ctrl+O` (D&D) / `Esc` | — |
+
+## Documentation
+
+- [Design System (`DESIGN.md`)](DESIGN.md)
+- [Architecture & Specification (`docs/architecture.md`)](docs/architecture.md)
+- [Testing & CI Strategy (`docs/testing-and-ci.md`)](docs/testing-and-ci.md)
+- [Roadmap & Non-Goals (`docs/roadmap.md`)](docs/roadmap.md)
+- [Architecture Decision Records (`docs/adr/`)](docs/adr/)
+
+## Build from Source
+
+Requires Rust (stable), `pkg-config` / `clang`, and FFmpeg LGPL development libraries (`libavformat`, `libavcodec`, `libavutil`, `libswscale`).
+
+```bash
+python3 tools/check_no_comments.py
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+## License
+
+`mivio` source code is licensed under the MIT License. Prebuilt Windows packages dynamically link FFmpeg libraries compiled under the LGPL v2.1+ license; see the bundled `THIRD_PARTY_NOTICES` for details.
