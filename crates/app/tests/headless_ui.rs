@@ -1,0 +1,345 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use egui::{Event, Key, Modifiers, RawInput, Rect};
+use mivio_app::adapters::PersistedPrefs;
+use mivio_app::ui::{MivioUi, ZoomMode};
+use mivio_core::cache::DecodedFrame;
+use mivio_core::index::{FrameIndexTable, PictureType, RawPacketMeta};
+use mivio_core::ports::{ClipboardPort, FileDialogPort, VideoMetadata};
+use mivio_core::state::{AppPhase, BgEvent, WorkerAction, MIN_SPLASH_MS, TRANSITION_MS};
+use mivio_core::time::Rational;
+
+#[derive(Default)]
+struct MockClipboard {
+    last_text: Option<String>,
+    last_image: Option<(u32, u32, Vec<u8>)>,
+}
+
+impl ClipboardPort for MockClipboard {
+    fn set_text(&mut self, text: &str) -> Result<(), String> {
+        self.last_text = Some(text.to_string());
+        Ok(())
+    }
+
+    fn set_image_rgba(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+        self.last_image = Some((width, height, rgba.to_vec()));
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct MockDialog {
+    video_to_pick: Option<PathBuf>,
+    png_to_save: Option<PathBuf>,
+    last_default_png_name: Option<String>,
+}
+
+impl FileDialogPort for MockDialog {
+    fn pick_video_file(&mut self, _initial_dir: Option<&Path>) -> Option<PathBuf> {
+        self.video_to_pick.take()
+    }
+
+    fn pick_save_png_path(
+        &mut self,
+        _initial_dir: Option<&Path>,
+        default_name: &str,
+    ) -> Option<PathBuf> {
+        self.last_default_png_name = Some(default_name.to_string());
+        self.png_to_save.take()
+    }
+}
+
+struct Harness {
+    ctx: egui::Context,
+    ui: MivioUi,
+    clipboard: MockClipboard,
+    dialog: MockDialog,
+}
+
+impl Harness {
+    fn new(cli_path: Option<PathBuf>) -> Self {
+        Self {
+            ctx: egui::Context::default(),
+            ui: MivioUi::new(0, cli_path, PersistedPrefs::default()),
+            clipboard: MockClipboard::default(),
+            dialog: MockDialog::default(),
+        }
+    }
+
+    fn step(
+        &mut self,
+        now_ms: u64,
+        size: [f32; 2],
+        events: Vec<Event>,
+        bg_events: Vec<BgEvent>,
+    ) -> (egui::FullOutput, Vec<WorkerAction>) {
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(size[0], size[1]),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut pending_bg = Some(bg_events);
+        let mut actions = Vec::new();
+        let output = self.ctx.run(raw, |c| {
+            actions = self.ui.update(
+                c,
+                now_ms,
+                pending_bg.take().unwrap_or_default(),
+                &mut self.clipboard,
+                &mut self.dialog,
+            );
+        });
+        (output, actions)
+    }
+
+    fn boot_to_ready() -> Self {
+        let mut h = Self::new(Some(PathBuf::from("clip_01.mp4")));
+        let (_, a1) = h.step(
+            50,
+            [1280.0, 760.0],
+            vec![],
+            vec![BgEvent::ConfigLoaded, BgEvent::FfmpegInitOk],
+        );
+        assert_eq!(a1.len(), 1);
+        let gen_id = h.ui.state.active_generation_id;
+        let _ = h.step(
+            MIN_SPLASH_MS,
+            [1280.0, 760.0],
+            vec![],
+            vec![BgEvent::LoadComplete {
+                generation_id: gen_id,
+                metadata: Box::new(sample_metadata()),
+                index: Box::new(sample_index(20)),
+                frame0: make_frame(0),
+            }],
+        );
+        let _ = h.step(
+            MIN_SPLASH_MS + TRANSITION_MS + 10,
+            [1280.0, 760.0],
+            vec![],
+            vec![],
+        );
+        assert!(matches!(h.ui.state.phase, AppPhase::Ready { .. }));
+        h
+    }
+}
+
+fn sample_metadata() -> VideoMetadata {
+    VideoMetadata {
+        file_name: "clip_01.mp4".to_string(),
+        path: PathBuf::from("clip_01.mp4"),
+        width: 16,
+        height: 12,
+        sar_num: 1,
+        sar_den: 1,
+        rotation_degrees: 0,
+        codec_name: "h264".to_string(),
+        pixel_format: "yuv420p".to_string(),
+        avg_frame_rate: Rational::new(30, 1),
+        r_frame_rate: Rational::new(30, 1),
+    }
+}
+
+fn sample_index(count: usize) -> FrameIndexTable {
+    let tb = Rational::new(1, 1000).unwrap();
+    let packets: Vec<RawPacketMeta> = (0..count)
+        .map(|i| RawPacketMeta {
+            pts: Some(i as i64 * 33),
+            dts: Some(i as i64 * 33),
+            duration: Some(33),
+            is_keyframe: i % 10 == 0,
+            pkt_pos: Some(0),
+            pkt_size: 128,
+        })
+        .collect();
+    FrameIndexTable::from_packets(tb, &packets).unwrap()
+}
+
+fn make_frame(index: usize) -> Arc<DecodedFrame> {
+    let mut rgba = vec![0u8; 16 * 12 * 4];
+    for px in rgba.as_chunks_mut::<4>().0 {
+        px[0] = (index * 17) as u8;
+        px[1] = 80;
+        px[2] = 160;
+        px[3] = 255;
+    }
+    Arc::new(DecodedFrame {
+        index,
+        pts: index as i64 * 33,
+        width: 16,
+        height: 12,
+        picture_type: PictureType::I,
+        rgba,
+    })
+}
+
+fn key_event(key: Key, modifiers: Modifiers) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+#[test]
+fn boot_transitions_to_idle_with_zero_repaint_polling() {
+    let mut h = Harness::new(None);
+
+    let (out_boot, _) = h.step(
+        10,
+        [1280.0, 760.0],
+        vec![],
+        vec![BgEvent::ConfigLoaded, BgEvent::FfmpegInitOk],
+    );
+    assert!(h.ui.state.needs_repaint());
+    let boot_delay = out_boot
+        .viewport_output
+        .values()
+        .next()
+        .map(|v| v.repaint_delay)
+        .unwrap();
+    assert!(boot_delay <= Duration::from_millis(32));
+
+    let _ = h.step(MIN_SPLASH_MS, [1280.0, 760.0], vec![], vec![]);
+    assert!(matches!(h.ui.state.phase, AppPhase::Transitioning { .. }));
+
+    let (out_idle, _) = h.step(
+        MIN_SPLASH_MS + TRANSITION_MS + 10,
+        [1280.0, 760.0],
+        vec![],
+        vec![],
+    );
+    assert!(matches!(h.ui.state.phase, AppPhase::Idle));
+    assert!(!h.ui.state.needs_repaint());
+    let idle_delay = out_idle
+        .viewport_output
+        .values()
+        .next()
+        .map(|v| v.repaint_delay)
+        .unwrap();
+    assert_eq!(idle_delay, Duration::MAX);
+}
+
+#[test]
+fn shortcuts_t0_zoom_clipboard_and_png_export_work_headlessly() {
+    let mut h = Harness::boot_to_ready();
+
+    let _ = h.step(
+        600,
+        [1280.0, 760.0],
+        vec![
+            key_event(Key::H, Modifiers::NONE),
+            key_event(Key::Tab, Modifiers::NONE),
+            key_event(Key::Num1, Modifiers::NONE),
+            key_event(Key::T, Modifiers::NONE),
+        ],
+        vec![],
+    );
+    assert!(!h.ui.state.hud_visible);
+    assert!(!h.ui.prefs.hud_visible);
+    assert!(h.ui.state.detail_panel_open);
+    assert_eq!(h.ui.zoom_mode, ZoomMode::Scale(1.0));
+    if let AppPhase::Ready { session, .. } = &h.ui.state.phase {
+        assert_eq!(session.t0_frame, Some(0));
+    } else {
+        panic!("expected Ready");
+    }
+
+    let _ = h.step(
+        650,
+        [1280.0, 760.0],
+        vec![Event::Text("+".to_string())],
+        vec![],
+    );
+    assert!(
+        matches!(h.ui.zoom_mode, ZoomMode::Scale(s) if s > 1.1),
+        "zoom_mode={:?}, wants_kb={}",
+        h.ui.zoom_mode,
+        h.ctx.wants_keyboard_input()
+    );
+
+    let _ = h.step(
+        700,
+        [1280.0, 760.0],
+        vec![key_event(Key::C, Modifiers::COMMAND)],
+        vec![],
+    );
+    let tsv = h.clipboard.last_text.clone().expect("TSV copied");
+    assert_eq!(tsv.trim_end_matches('\n').split('\t').count(), 11);
+    assert!(tsv.starts_with("clip_01.mp4\t0\t20\t"));
+
+    let _ = h.step(
+        750,
+        [1280.0, 760.0],
+        vec![key_event(Key::C, Modifiers::COMMAND | Modifiers::SHIFT)],
+        vec![],
+    );
+    let (w, h_px, rgba) = h.clipboard.last_image.clone().expect("RGBA image copied");
+    assert_eq!((w, h_px), (16, 12));
+    assert_eq!(rgba.len(), 16 * 12 * 4);
+
+    let out_png = std::env::temp_dir().join("mivio_headless_export_f000000.png");
+    let _ = std::fs::remove_file(&out_png);
+    h.dialog.png_to_save = Some(out_png.clone());
+    let _ = h.step(
+        800,
+        [1280.0, 760.0],
+        vec![key_event(Key::S, Modifiers::COMMAND)],
+        vec![],
+    );
+    assert_eq!(
+        h.dialog.last_default_png_name.as_deref(),
+        Some("clip_01_f000000.png")
+    );
+    assert!(out_png.exists());
+    let _ = std::fs::remove_file(&out_png);
+}
+
+#[test]
+fn jump_modal_blocks_global_shortcuts_and_narrow_overlay_renders() {
+    let mut h = Harness::boot_to_ready();
+
+    let _ = h.step(
+        600,
+        [720.0, 540.0],
+        vec![key_event(Key::I, Modifiers::NONE)],
+        vec![],
+    );
+    let _ = h.step(
+        620,
+        [720.0, 540.0],
+        vec![key_event(Key::G, Modifiers::NONE)],
+        vec![],
+    );
+    assert!(h.ui.state.detail_panel_open);
+    assert!(h.ui.jump_modal_open);
+
+    let _ = h.step(
+        650,
+        [720.0, 540.0],
+        vec![
+            key_event(Key::C, Modifiers::COMMAND),
+            key_event(Key::Space, Modifiers::NONE),
+        ],
+        vec![],
+    );
+    assert!(h.clipboard.last_text.is_none());
+    if let AppPhase::Ready { session, .. } = &h.ui.state.phase {
+        assert!(!session.is_playing);
+    }
+
+    let _ = h.step(
+        700,
+        [720.0, 540.0],
+        vec![key_event(Key::Escape, Modifiers::NONE)],
+        vec![],
+    );
+    assert!(!h.ui.jump_modal_open);
+}

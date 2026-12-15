@@ -172,10 +172,6 @@ impl MivioUi {
             return;
         }
 
-        if ctx.wants_keyboard_input() {
-            return;
-        }
-
         let ctrl_o = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::O));
         if ctrl_o {
             self.trigger_open_dialog(dialog, actions);
@@ -231,6 +227,11 @@ impl MivioUi {
             || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::I))
         {
             self.state.detail_panel_open = !self.state.detail_panel_open;
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
         }
 
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::H)) {
