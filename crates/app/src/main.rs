@@ -1,0 +1,73 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::path::PathBuf;
+
+use eframe::egui;
+use mivio_app::adapters::{OsClipboard, OsFileDialog, PersistedPrefs, SystemClock};
+use mivio_app::ui::MivioUi;
+use mivio_app::worker::WorkerHandle;
+use mivio_core::ports::ClockSource;
+
+const PREFS_STORAGE_KEY: &str = "mivio_prefs_v1";
+
+struct MivioApp {
+    ui: MivioUi,
+    worker: WorkerHandle,
+    clock: SystemClock,
+    clipboard: OsClipboard,
+    dialog: OsFileDialog,
+}
+
+impl MivioApp {
+    fn new(cc: &eframe::CreationContext<'_>, cli_path: Option<PathBuf>) -> Self {
+        let prefs: PersistedPrefs = cc
+            .storage
+            .and_then(|s| eframe::get_value(s, PREFS_STORAGE_KEY))
+            .unwrap_or_default();
+        let clock = SystemClock::new();
+        let now_ms = clock.now_ms();
+        let worker = WorkerHandle::spawn(cc.egui_ctx.clone());
+        let ui = MivioUi::new(now_ms, cli_path, prefs);
+        Self {
+            ui,
+            worker,
+            clock,
+            clipboard: OsClipboard,
+            dialog: OsFileDialog,
+        }
+    }
+}
+
+impl eframe::App for MivioApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let now_ms = self.clock.now_ms();
+        let events = self.worker.drain_events();
+        let actions = self
+            .ui
+            .update(ctx, now_ms, events, &mut self.clipboard, &mut self.dialog);
+        for action in actions {
+            self.worker.dispatch(action);
+        }
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, PREFS_STORAGE_KEY, &self.ui.prefs);
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let cli_path = std::env::args_os().nth(1).map(PathBuf::from);
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("mivio")
+            .with_inner_size([1280.0, 760.0])
+            .with_min_inner_size([640.0, 420.0])
+            .with_drag_and_drop(true),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "mivio",
+        options,
+        Box::new(move |cc| Ok(Box::new(MivioApp::new(cc, cli_path.clone())))),
+    )
+}
