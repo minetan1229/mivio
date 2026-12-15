@@ -266,7 +266,11 @@ fn classify_stream_rate(deltas: &[i64]) -> (Option<i64>, StreamRateKind, i128) {
 
 fn classify_frame_delta(delta: i64, d_nom: i64, tol_ticks: i128) -> (Vec<AnomalyFlag>, u64) {
     if d_nom <= 0 {
-        return (vec![AnomalyFlag::Dup], 0);
+        return if delta <= 0 {
+            (vec![AnomalyFlag::Dup], 0)
+        } else {
+            (vec![AnomalyFlag::Vfr], 0)
+        };
     }
     let d = i128::from(delta);
     let nom = i128::from(d_nom);
@@ -387,5 +391,27 @@ mod tests {
         assert_eq!(table.nearest_keyframe_at_or_before(2), 0);
         assert_eq!(table.nearest_keyframe_at_or_before(3), 3);
         assert_eq!(table.nearest_keyframe_at_or_before(4), 3);
+    }
+
+    #[test]
+    fn zero_nominal_delta_only_flags_non_positive_deltas_as_dup() {
+        let tb = Rational::new(1, 1000).unwrap();
+        let packets = [0, 0, 0, 33, 66]
+            .iter()
+            .enumerate()
+            .map(|(i, &pts)| RawPacketMeta {
+                pts: Some(pts),
+                dts: Some(pts),
+                duration: Some(33),
+                is_keyframe: i == 0,
+                pkt_pos: Some(0),
+                pkt_size: 128,
+            })
+            .collect::<Vec<_>>();
+        let table = FrameIndexTable::from_packets(tb, &packets).unwrap();
+        assert_eq!(table.entry(1).unwrap().anomalies, vec![AnomalyFlag::Dup]);
+        assert_eq!(table.entry(2).unwrap().anomalies, vec![AnomalyFlag::Dup]);
+        assert_eq!(table.entry(3).unwrap().anomalies, vec![AnomalyFlag::Vfr]);
+        assert_eq!(table.entry(4).unwrap().anomalies, vec![AnomalyFlag::Vfr]);
     }
 }

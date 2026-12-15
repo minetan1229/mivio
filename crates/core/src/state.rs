@@ -60,6 +60,11 @@ pub enum BgEvent {
         target_index: usize,
         frames: Vec<Arc<DecodedFrame>>,
     },
+    DecodeFailed {
+        generation_id: u64,
+        target_index: usize,
+        error: DecodeError,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -307,6 +312,19 @@ impl AppState {
                         *s = scanned_packets;
                         *pr = progress;
                     }
+                    AppPhase::Transitioning { next, .. } => {
+                        if let AppPhase::LoadingVideo {
+                            phase: p,
+                            scanned_packets: s,
+                            progress: pr,
+                            ..
+                        } = next.as_mut()
+                        {
+                            *p = phase;
+                            *s = scanned_packets;
+                            *pr = progress;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -336,6 +354,14 @@ impl AppState {
                             session,
                         };
                     }
+                    AppPhase::Transitioning { next, .. } => {
+                        if matches!(next.as_ref(), AppPhase::LoadingVideo { .. }) {
+                            **next = AppPhase::Ready {
+                                generation_id,
+                                session,
+                            };
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -362,7 +388,46 @@ impl AppState {
                             recoverable: true,
                         };
                     }
+                    AppPhase::Transitioning { next, .. } => {
+                        if matches!(next.as_ref(), AppPhase::LoadingVideo { .. }) {
+                            **next = AppPhase::Error {
+                                generation_id,
+                                kind: ErrorKind::LoadFailed,
+                                message: error.to_string(),
+                                recoverable: true,
+                            };
+                        }
+                    }
+                    AppPhase::Ready { session, .. } => {
+                        session.in_flight = false;
+                        session.target_frame = session.displayed_frame;
+                        session.is_playing = false;
+                        session.last_play_tick_ms = None;
+                        session.pending_target = None;
+                        self.status_notice = Some(error.to_string());
+                    }
                     _ => {}
+                }
+            }
+            BgEvent::DecodeFailed {
+                generation_id,
+                target_index,
+                error,
+            } => {
+                if generation_id != self.active_generation_id {
+                    return actions;
+                }
+                if matches!(error, DecodeError::Cancelled) {
+                    return actions;
+                }
+                if let AppPhase::Ready { session, .. } = &mut self.phase {
+                    session.in_flight = false;
+                    session.target_frame = session.displayed_frame;
+                    session.is_playing = false;
+                    session.last_play_tick_ms = None;
+                    session.pending_target = None;
+                    self.status_notice =
+                        Some(format!("Decode failed at frame #{target_index}: {error}"));
                 }
             }
             BgEvent::FrameDecoded {
@@ -385,6 +450,12 @@ impl AppState {
                     if let Some(frame) = chosen {
                         session.displayed_frame = frame.index;
                         session.current_frame = Some(frame);
+                    } else {
+                        session.target_frame = session.displayed_frame;
+                        session.is_playing = false;
+                        session.last_play_tick_ms = None;
+                        self.status_notice =
+                            Some(format!("Frame #{target_index} could not be decoded"));
                     }
                     if let Some(next_target) = session.pending_target.take() {
                         if next_target != session.displayed_frame {
@@ -935,6 +1006,71 @@ mod tests {
                 assert!(!session.is_playing);
                 assert_eq!(gen_id, state.active_generation_id);
             }
+        }
+    }
+
+    #[test]
+    fn load_complete_during_transitioning_promotes_next_phase() {
+        let mut state = AppState::with_cache_budget(0, Some(PathBuf::from("a.mp4")), 1024);
+        let _ = state.handle_bg_event(BgEvent::ConfigLoaded, 50);
+        let _ = state.handle_bg_event(BgEvent::FfmpegInitOk, 100);
+        let gen_id = state.active_generation_id;
+        let _ = state.tick(MIN_SPLASH_MS);
+        assert!(matches!(state.phase, AppPhase::Transitioning { .. }));
+
+        let _ = state.handle_bg_event(
+            BgEvent::LoadComplete {
+                generation_id: gen_id,
+                metadata: Box::new(sample_meta()),
+                index: Box::new(sample_index(5)),
+                frame0: frame(0, 64),
+            },
+            MIN_SPLASH_MS + 50,
+        );
+        let _ = state.tick(MIN_SPLASH_MS + TRANSITION_MS + 10);
+        assert!(matches!(state.phase, AppPhase::Ready { .. }));
+    }
+
+    #[test]
+    fn decode_failure_and_missing_target_recover_ready_session() {
+        let mut state = boot_to_ready(10, 4096);
+        let gen_id = state.active_generation_id;
+
+        let act = state.step(1);
+        assert!(act.is_some());
+        let _ = state.handle_bg_event(
+            BgEvent::DecodeFailed {
+                generation_id: gen_id,
+                target_index: 1,
+                error: DecodeError::DecodeFailed("corrupt packet".to_string()),
+            },
+            600,
+        );
+        if let AppPhase::Ready { session, .. } = &state.phase {
+            assert!(!session.in_flight);
+            assert_eq!(session.target_frame, 0);
+            assert!(!session.is_playing);
+        } else {
+            panic!("expected Ready");
+        }
+        assert!(state.status_notice.is_some());
+
+        let act2 = state.step(2);
+        assert!(act2.is_some());
+        let _ = state.handle_bg_event(
+            BgEvent::FrameDecoded {
+                generation_id: gen_id,
+                target_index: 2,
+                frames: vec![frame(1, 64)],
+            },
+            650,
+        );
+        if let AppPhase::Ready { session, .. } = &state.phase {
+            assert!(!session.in_flight);
+            assert_eq!(session.target_frame, session.displayed_frame);
+            assert!(!session.is_playing);
+        } else {
+            panic!("expected Ready");
         }
     }
 }

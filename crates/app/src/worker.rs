@@ -256,8 +256,9 @@ fn worker_loop(
                             send_event(
                                 &evt_tx,
                                 &ctx,
-                                BgEvent::LoadFailed {
+                                BgEvent::DecodeFailed {
                                     generation_id,
+                                    target_index,
                                     error,
                                 },
                             );
