@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 pub mod rotate;
 
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -49,6 +50,7 @@ struct MivioStreamInfo {
     pixel_format: [c_char; 64],
 }
 
+type MivioCancelFn = extern "C" fn(*const c_void) -> i32;
 type MivioProgressFn = extern "C" fn(u64, f64, *mut c_void);
 type MivioFrameFn = extern "C" fn(i64, i32, u32, u32, u8, *const u8, usize, *mut c_void) -> i32;
 
@@ -61,7 +63,8 @@ extern "C" {
     ) -> i32;
     fn mivio_ff_scan_packets(
         h: *mut MivioHandle,
-        cancel_ptr: *const u8,
+        cancel_fn: MivioCancelFn,
+        cancel_ctx: *const c_void,
         progress_fn: Option<MivioProgressFn>,
         user_data: *mut c_void,
         out_packets: *mut *mut MivioPacketMeta,
@@ -72,7 +75,8 @@ extern "C" {
         h: *mut MivioHandle,
         seek_pts: i64,
         seek_to_start: i32,
-        cancel_ptr: *const u8,
+        cancel_fn: MivioCancelFn,
+        cancel_ctx: *const c_void,
         frame_fn: MivioFrameFn,
         user_data: *mut c_void,
     ) -> i32;
@@ -123,7 +127,7 @@ impl FfmpegDecoder {
             .to_str()
             .ok_or_else(|| DecodeError::DecodeFailed("Non-UTF-8 file path".to_string()))?;
         let clean_str = strip_windows_verbatim_prefix(raw_str);
-        let c_path = CString::new(clean_str).map_err(|_| {
+        let c_path = CString::new(clean_str.as_ref()).map_err(|_| {
             DecodeError::DecodeFailed("Path contains interior NUL byte".to_string())
         })?;
 
@@ -138,8 +142,22 @@ impl FfmpegDecoder {
             });
         }
         let info = unsafe { info.assume_init() };
-        let time_base = Rational::new(i128::from(info.tb_num), i128::from(info.tb_den))
-            .ok_or_else(|| DecodeError::DecodeFailed("Invalid stream time_base".to_string()))?;
+        let time_base = if info.tb_num <= 0 || info.tb_den <= 0 {
+            unsafe { mivio_ff_close(handle) };
+            return Err(DecodeError::DecodeFailed(
+                "Invalid stream time_base".to_string(),
+            ));
+        } else {
+            match Rational::new(i128::from(info.tb_num), i128::from(info.tb_den)) {
+                Some(tb) => tb,
+                None => {
+                    unsafe { mivio_ff_close(handle) };
+                    return Err(DecodeError::DecodeFailed(
+                        "Invalid stream time_base".to_string(),
+                    ));
+                }
+            }
+        };
 
         let (upright_w, upright_h, upright_sar_n, upright_sar_d) =
             if info.rotation_degrees == 90 || info.rotation_degrees == 270 {
@@ -156,7 +174,7 @@ impl FfmpegDecoder {
 
         let metadata = VideoMetadata {
             file_name,
-            path: PathBuf::from(clean_str),
+            path: PathBuf::from(clean_str.as_ref()),
             width: upright_w,
             height: upright_h,
             sar_num: upright_sar_n.max(1),
@@ -270,10 +288,12 @@ impl FrameDecoder for FfmpegDecoder {
         let mut raw_ptr: *mut MivioPacketMeta = std::ptr::null_mut();
         let mut count: usize = 0;
         let mut bridge = ProgressBridge { cb: on_progress };
+        let cancel_ctx = (cancel as *const AtomicBool).cast::<c_void>();
         let rc = unsafe {
             mivio_ff_scan_packets(
                 self.handle,
-                cancel.as_ptr().cast::<u8>(),
+                cancel_trampoline,
+                cancel_ctx,
                 Some(progress_trampoline),
                 (&mut bridge as *mut ProgressBridge<'_>).cast::<c_void>(),
                 &mut raw_ptr,
@@ -352,12 +372,14 @@ impl FrameDecoder for FfmpegDecoder {
                 reached_target: false,
             };
 
+            let cancel_ctx = (cancel as *const AtomicBool).cast::<c_void>();
             let rc = unsafe {
                 mivio_ff_decode_from_seek(
                     self.handle,
                     seek_entry.pts,
                     seek_to_start,
-                    cancel.as_ptr().cast::<u8>(),
+                    cancel_trampoline,
+                    cancel_ctx,
                     frame_trampoline,
                     (&mut collector as *mut DecodeCollector<'_>).cast::<c_void>(),
                 )
@@ -421,8 +443,22 @@ fn c_buf_to_string(buf: &[c_char; 64]) -> String {
         .into_owned()
 }
 
-pub fn strip_windows_verbatim_prefix(path: &str) -> &str {
-    path.strip_prefix(r"\\?\").unwrap_or(path)
+extern "C" fn cancel_trampoline(cancel_ctx: *const c_void) -> i32 {
+    if cancel_ctx.is_null() {
+        return 0;
+    }
+    let flag = unsafe { &*(cancel_ctx.cast::<AtomicBool>()) };
+    i32::from(flag.load(Ordering::Acquire))
+}
+
+pub fn strip_windows_verbatim_prefix(path: &str) -> Cow<'_, str> {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        Cow::Owned(format!(r"\\{rest}"))
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        Cow::Borrowed(rest)
+    } else {
+        Cow::Borrowed(path)
+    }
 }
 
 #[cfg(test)]
@@ -432,9 +468,16 @@ mod tests {
     #[test]
     fn strips_windows_verbatim_prefix_cleanly() {
         assert_eq!(
-            strip_windows_verbatim_prefix(r"\\?\C:\videos\clip.mp4"),
+            strip_windows_verbatim_prefix(r"\\?\C:\videos\clip.mp4").as_ref(),
             r"C:\videos\clip.mp4"
         );
-        assert_eq!(strip_windows_verbatim_prefix("/tmp/a.mp4"), "/tmp/a.mp4");
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\server\share\clip.mp4").as_ref(),
+            r"\\server\share\clip.mp4"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix("/tmp/a.mp4").as_ref(),
+            "/tmp/a.mp4"
+        );
     }
 }

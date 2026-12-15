@@ -49,9 +49,11 @@ typedef struct {
     int sws_fmt;
     int sws_cs;
     int sws_range;
-    const volatile uint8_t *cancel_ptr;
+    int32_t (*cancel_fn)(const void *);
+    const void *cancel_ctx;
 } MivioHandle;
 
+typedef int32_t (*MivioCancelFn)(const void *cancel_ctx);
 typedef void (*MivioProgressFn)(uint64_t scanned, double progress, void *user_data);
 typedef int32_t (*MivioFrameFn)(
     int64_t pts,
@@ -64,12 +66,15 @@ typedef int32_t (*MivioFrameFn)(
     void *user_data
 );
 
-static int interrupt_cb(void *opaque) {
-    MivioHandle *h = (MivioHandle *)opaque;
-    if (h != NULL && h->cancel_ptr != NULL && *(h->cancel_ptr) != 0) {
+static int is_cancelled(const MivioHandle *h) {
+    if (h != NULL && h->cancel_fn != NULL && h->cancel_fn(h->cancel_ctx) != 0) {
         return 1;
     }
     return 0;
+}
+
+static int interrupt_cb(void *opaque) {
+    return is_cancelled((const MivioHandle *)opaque);
 }
 
 void mivio_ff_init(void) {
@@ -91,8 +96,21 @@ static int32_t normalize_quadrant_degrees(int32_t deg) {
 }
 
 static int32_t extract_rotation_degrees(const AVStream *stream) {
+    const uint8_t *data = NULL;
     size_t size = 0;
-    const uint8_t *data = av_stream_get_side_data(stream, AV_PKT_DATA_DISPLAYMATRIX, &size);
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(60, 29, 100)
+    const AVPacketSideData *sd = av_packet_side_data_get(
+        stream->codecpar->coded_side_data,
+        stream->codecpar->nb_coded_side_data,
+        AV_PKT_DATA_DISPLAYMATRIX
+    );
+    if (sd != NULL) {
+        data = sd->data;
+        size = sd->size;
+    }
+#else
+    data = av_stream_get_side_data(stream, AV_PKT_DATA_DISPLAYMATRIX, &size);
+#endif
     if (data != NULL && size >= 9 * sizeof(int32_t)) {
         double theta = av_display_rotation_get((const int32_t *)data);
         if (!isnan(theta)) {
@@ -217,7 +235,8 @@ int32_t mivio_ff_open(const char *path, MivioHandle **out_handle, MivioStreamInf
 
 int32_t mivio_ff_scan_packets(
     MivioHandle *h,
-    const volatile uint8_t *cancel_ptr,
+    MivioCancelFn cancel_fn,
+    const void *cancel_ctx,
     MivioProgressFn progress_fn,
     void *user_data,
     MivioPacketMeta **out_packets,
@@ -228,11 +247,13 @@ int32_t mivio_ff_scan_packets(
     }
     *out_packets = NULL;
     *out_count = 0;
-    h->cancel_ptr = cancel_ptr;
+    h->cancel_fn = cancel_fn;
+    h->cancel_ctx = cancel_ctx;
 
     AVPacket *pkt = av_packet_alloc();
     if (pkt == NULL) {
-        h->cancel_ptr = NULL;
+        h->cancel_fn = NULL;
+    h->cancel_ctx = NULL;
         return -2;
     }
 
@@ -246,25 +267,33 @@ int32_t mivio_ff_scan_packets(
     MivioPacketMeta *buf = (MivioPacketMeta *)malloc(cap * sizeof(MivioPacketMeta));
     if (buf == NULL) {
         av_packet_free(&pkt);
-        h->cancel_ptr = NULL;
+        h->cancel_fn = NULL;
+        h->cancel_ctx = NULL;
         return -2;
     }
 
     int32_t status = 0;
     while (1) {
-        if (cancel_ptr != NULL && *cancel_ptr != 0) {
+        if (is_cancelled(h)) {
             status = -99;
             break;
         }
         int ret = av_read_frame(h->fmt_ctx, pkt);
         if (ret < 0) {
-            if (cancel_ptr != NULL && *cancel_ptr != 0) {
+            if (is_cancelled(h)) {
                 status = -99;
+            } else if (ret != AVERROR_EOF) {
+                status = -9;
             }
             break;
         }
         if (pkt->stream_index == h->video_stream_index) {
             if (len == cap) {
+                if (cap > SIZE_MAX / 2 / sizeof(MivioPacketMeta)) {
+                    av_packet_unref(pkt);
+                    status = -2;
+                    break;
+                }
                 size_t new_cap = cap * 2;
                 MivioPacketMeta *grown = (MivioPacketMeta *)realloc(buf, new_cap * sizeof(MivioPacketMeta));
                 if (grown == NULL) {
@@ -302,7 +331,8 @@ int32_t mivio_ff_scan_packets(
     }
 
     av_packet_free(&pkt);
-    h->cancel_ptr = NULL;
+    h->cancel_fn = NULL;
+    h->cancel_ctx = NULL;
 
     if (status != 0) {
         free(buf);
@@ -435,14 +465,16 @@ int32_t mivio_ff_decode_from_seek(
     MivioHandle *h,
     int64_t seek_pts,
     int32_t seek_to_start,
-    const volatile uint8_t *cancel_ptr,
+    MivioCancelFn cancel_fn,
+    const void *cancel_ctx,
     MivioFrameFn frame_fn,
     void *user_data
 ) {
     if (h == NULL || frame_fn == NULL) {
         return -1;
     }
-    h->cancel_ptr = cancel_ptr;
+    h->cancel_fn = cancel_fn;
+    h->cancel_ctx = cancel_ctx;
 
     int seek_ret;
     if (seek_to_start == 2) {
@@ -462,7 +494,8 @@ int32_t mivio_ff_decode_from_seek(
     if (pkt == NULL || frame == NULL) {
         av_packet_free(&pkt);
         av_frame_free(&frame);
-        h->cancel_ptr = NULL;
+        h->cancel_fn = NULL;
+    h->cancel_ctx = NULL;
         return -2;
     }
 
@@ -470,13 +503,13 @@ int32_t mivio_ff_decode_from_seek(
     int stop = 0;
 
     while (!stop) {
-        if (cancel_ptr != NULL && *cancel_ptr != 0) {
+        if (is_cancelled(h)) {
             status = -99;
             break;
         }
         int ret = av_read_frame(h->fmt_ctx, pkt);
         if (ret < 0) {
-            if (cancel_ptr != NULL && *cancel_ptr != 0) {
+            if (is_cancelled(h)) {
                 status = -99;
             }
             break;
@@ -508,7 +541,7 @@ int32_t mivio_ff_decode_from_seek(
     if (status == 0 && !stop) {
         avcodec_send_packet(h->codec_ctx, NULL);
         while (!stop) {
-            if (cancel_ptr != NULL && *cancel_ptr != 0) {
+            if (is_cancelled(h)) {
                 status = -99;
                 break;
             }
@@ -529,7 +562,8 @@ int32_t mivio_ff_decode_from_seek(
 
     av_packet_free(&pkt);
     av_frame_free(&frame);
-    h->cancel_ptr = NULL;
+    h->cancel_fn = NULL;
+    h->cancel_ctx = NULL;
     return status;
 }
 

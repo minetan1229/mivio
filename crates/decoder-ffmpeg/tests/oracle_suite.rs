@@ -508,3 +508,124 @@ fn oracle_rotated_odd_sar_cover_art_and_negative_cases() {
         assert_eq!(decode_oracle_rgba_frame(&f.rgba, f.width, f.height), 5);
     }
 }
+
+#[test]
+fn oracle_rotation_quadrant_orientation_corrupt_and_cancel() {
+    let dir = TempDirGuard::new("rot_corrupt_cancel");
+    let cancel = AtomicBool::new(false);
+
+    let w: usize = 32;
+    let h: usize = 16;
+    let mut raw = vec![0u8; w * h * 3];
+    for y in 0..h {
+        for x in 0..w {
+            let off = (y * w + x) * 3;
+            let (r, g, b) = match (x < w / 2, y < h / 2) {
+                (true, true) => (240u8, 20u8, 20u8),
+                (false, true) => (20u8, 240u8, 20u8),
+                (true, false) => (20u8, 20u8, 240u8),
+                (false, false) => (240u8, 240u8, 20u8),
+            };
+            raw[off] = r;
+            raw[off + 1] = g;
+            raw[off + 2] = b;
+        }
+    }
+    let raw_path = dir.file("quad.rgb");
+    fs::write(&raw_path, &raw).unwrap();
+
+    let base_mp4 = dir.file("quad_base.mp4");
+    let st = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-s",
+            "32x16",
+            "-r",
+            "30",
+            "-i",
+            raw_path.to_str().unwrap(),
+            "-frames:v",
+            "1",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv444p",
+            "-crf",
+            "0",
+            base_mp4.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(st.success());
+
+    let sample_corner = |f: &mivio_core::cache::DecodedFrame, cx: u32, cy: u32| -> (u8, u8, u8) {
+        let off = ((cy * f.width + cx) * 4) as usize;
+        (f.rgba[off], f.rgba[off + 1], f.rgba[off + 2])
+    };
+    let is_red = |(r, g, b): (u8, u8, u8)| r > 180 && g < 80 && b < 80;
+    let is_green = |(r, g, b): (u8, u8, u8)| g > 180 && r < 80 && b < 80;
+    let is_blue = |(r, g, b): (u8, u8, u8)| b > 180 && r < 80 && g < 80;
+
+    for (deg_str, exp_w, exp_h) in [("90", 16u32, 32u32), ("180", 32, 16), ("270", 16, 32)] {
+        let out_mp4 = dir.file(&format!("quad_rot_{deg_str}.mp4"));
+        let st = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-loglevel",
+                "error",
+                "-i",
+                base_mp4.to_str().unwrap(),
+                "-c",
+                "copy",
+                "-metadata:s:v:0",
+                &format!("rotate={deg_str}"),
+                out_mp4.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(st.success());
+
+        let mut d = FfmpegDecoder::open(&out_mp4).unwrap();
+        let (meta, idx) = d.scan_index(&cancel, &mut |_, _| {}).unwrap();
+        assert_eq!((meta.width, meta.height), (exp_w, exp_h));
+        let f = decode_single_index(&mut d, &idx, 0);
+        assert_eq!((f.width, f.height), (exp_w, exp_h));
+        let tl = sample_corner(&f, 3, 3);
+        let tr = sample_corner(&f, exp_w - 4, 3);
+        let bl = sample_corner(&f, 3, exp_h - 4);
+        let br = sample_corner(&f, exp_w - 4, exp_h - 4);
+        match deg_str {
+            "90" => {
+                assert!(is_blue(tl), "rot90 TL expected blue, got {tl:?}");
+                assert!(is_red(tr), "rot90 TR expected red, got {tr:?}");
+                assert!(is_green(br), "rot90 BR expected green, got {br:?}");
+            }
+            "180" => {
+                assert!(is_red(br), "rot180 BR expected red, got {br:?}");
+                assert!(is_green(bl), "rot180 BL expected green, got {bl:?}");
+                assert!(is_blue(tr), "rot180 TR expected blue, got {tr:?}");
+            }
+            "270" => {
+                assert!(is_green(tl), "rot270 TL expected green, got {tl:?}");
+                assert!(is_red(bl), "rot270 BL expected red, got {bl:?}");
+                assert!(is_blue(br), "rot270 BR expected blue, got {br:?}");
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    let corrupt = dir.file("corrupt.mp4");
+    fs::write(&corrupt, b"not a valid mp4 header truncated bytes").unwrap();
+    assert!(FfmpegDecoder::open(&corrupt).is_err());
+
+    let mut d_cancel = FfmpegDecoder::open(&base_mp4).unwrap();
+    let cancelled = AtomicBool::new(true);
+    let scan_res = d_cancel.scan_index(&cancelled, &mut |_, _| {});
+    assert!(matches!(scan_res, Err(DecodeError::Cancelled)));
+}

@@ -7,7 +7,11 @@ pub fn rotate_rgba_upright(
     let w = width as usize;
     let h = height as usize;
     let deg = rotation_degrees.rem_euclid(360);
-    if deg == 0 || w == 0 || h == 0 || src.len() != w * h * 4 {
+    if deg == 0
+        || w == 0
+        || h == 0
+        || w.checked_mul(h).and_then(|n| n.checked_mul(4)) != Some(src.len())
+    {
         return (width, height, src.to_vec());
     }
 

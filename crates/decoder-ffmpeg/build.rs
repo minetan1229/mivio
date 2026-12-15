@@ -13,20 +13,28 @@ fn main() {
         let include = base.join("include");
         let lib = base.join("lib");
         build.include(&include);
+        build.compile("mivio_ffmpeg_shim");
         println!("cargo:rustc-link-search=native={}", lib.display());
         for lib_name in ["avformat", "avcodec", "avutil", "swscale"] {
             println!("cargo:rustc-link-lib={lib_name}");
         }
     } else {
+        let mut include_paths = Vec::new();
         for lib_name in ["libavformat", "libavcodec", "libavutil", "libswscale"] {
             let library = pkg_config::Config::new()
+                .cargo_metadata(false)
                 .probe(lib_name)
                 .unwrap_or_else(|e| panic!("Failed to locate {lib_name} via pkg-config: {e}"));
-            for inc in library.include_paths {
-                build.include(inc);
-            }
+            include_paths.extend(library.include_paths);
+        }
+        for inc in include_paths {
+            build.include(inc);
+        }
+        build.compile("mivio_ffmpeg_shim");
+        for lib_name in ["libavformat", "libavcodec", "libavutil", "libswscale"] {
+            pkg_config::Config::new()
+                .probe(lib_name)
+                .unwrap_or_else(|e| panic!("Failed to link {lib_name} via pkg-config: {e}"));
         }
     }
-
-    build.compile("mivio_ffmpeg_shim");
 }
