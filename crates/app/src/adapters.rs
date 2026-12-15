@@ -157,6 +157,6 @@ pub fn save_frame_png(path: &Path, frame: &DecodedFrame) -> Result<(), String> {
         .write_header()
         .map_err(|e| format!("Failed to write PNG header: {e}"))?;
     writer
-        .write_image_data(&frame.rgba)
+        .write_image_data(&frame.opaque_rgba())
         .map_err(|e| format!("Failed to write PNG pixels: {e}"))
 }

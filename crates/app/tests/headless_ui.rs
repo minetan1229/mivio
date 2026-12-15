@@ -343,3 +343,138 @@ fn jump_modal_blocks_global_shortcuts_and_narrow_overlay_renders() {
     );
     assert!(!h.ui.jump_modal_open);
 }
+
+#[test]
+fn ready_paused_is_zero_repaint_and_navigation_csv_shortcuts_work() {
+    let mut h = Harness::boot_to_ready();
+
+    let (out_paused, _) = h.step(600, [1280.0, 760.0], vec![], vec![]);
+    assert!(!h.ui.state.needs_repaint());
+    let paused_delay = out_paused
+        .viewport_output
+        .values()
+        .next()
+        .map(|v| v.repaint_delay)
+        .unwrap();
+    assert_eq!(paused_delay, Duration::MAX);
+
+    let (_, act_step) = h.step(
+        650,
+        [1280.0, 760.0],
+        vec![key_event(Key::ArrowRight, Modifiers::NONE)],
+        vec![],
+    );
+    assert!(matches!(
+        act_step.as_slice(),
+        [WorkerAction::DecodeTarget {
+            target_index: 1,
+            ..
+        }]
+    ));
+
+    let gen_id = h.ui.state.active_generation_id;
+    let _ = h.step(
+        680,
+        [1280.0, 760.0],
+        vec![],
+        vec![BgEvent::FrameDecoded {
+            generation_id: gen_id,
+            target_index: 1,
+            frames: vec![make_frame(1)],
+        }],
+    );
+
+    let _ = h.step(
+        700,
+        [1280.0, 760.0],
+        vec![key_event(Key::D, Modifiers::NONE)],
+        vec![],
+    );
+    assert!(h.ui.state.detail_panel_open);
+
+    let _ = h.step(
+        720,
+        [1280.0, 760.0],
+        vec![key_event(Key::C, Modifiers::COMMAND | Modifiers::ALT)],
+        vec![],
+    );
+    let csv = h.clipboard.last_text.clone().expect("CSV copied");
+    assert_eq!(csv.trim_end_matches('\n').split(',').count(), 11);
+
+    let _ = h.step(
+        740,
+        [1280.0, 760.0],
+        vec![key_event(Key::Num1, Modifiers::NONE)],
+        vec![],
+    );
+    assert_eq!(h.ui.zoom_mode, ZoomMode::Scale(1.0));
+    let _ = h.step(
+        760,
+        [1280.0, 760.0],
+        vec![key_event(Key::F, Modifiers::NONE)],
+        vec![],
+    );
+    assert_eq!(h.ui.zoom_mode, ZoomMode::Fit);
+
+    let _ = h.step(
+        780,
+        [1280.0, 760.0],
+        vec![key_event(Key::Space, Modifiers::NONE)],
+        vec![],
+    );
+    assert!(h.ui.state.needs_repaint());
+    let _ = h.step(
+        800,
+        [1280.0, 760.0],
+        vec![key_event(Key::Space, Modifiers::NONE)],
+        vec![],
+    );
+    assert!(!h.ui.state.needs_repaint());
+}
+
+#[test]
+fn dropped_file_during_boot_opens_after_transition_and_esc_cancels_loading() {
+    let mut h = Harness::new(None);
+    let raw_drop = RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 760.0),
+        )),
+        dropped_files: vec![egui::DroppedFile {
+            path: Some(PathBuf::from("dropped.mp4")),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut pending_bg = Some(vec![BgEvent::ConfigLoaded, BgEvent::FfmpegInitOk]);
+    let _ = h.ctx.run(raw_drop, |c| {
+        let _ = h.ui.update(
+            c,
+            10,
+            pending_bg.take().unwrap_or_default(),
+            &mut h.clipboard,
+            &mut h.dialog,
+        );
+    });
+
+    let _ = h.step(MIN_SPLASH_MS, [1280.0, 760.0], vec![], vec![]);
+    let (_, actions) = h.step(
+        MIN_SPLASH_MS + TRANSITION_MS + 10,
+        [1280.0, 760.0],
+        vec![],
+        vec![],
+    );
+    assert!(matches!(
+        actions.as_slice(),
+        [WorkerAction::StartLoad { .. }]
+    ));
+    assert!(matches!(h.ui.state.phase, AppPhase::LoadingVideo { .. }));
+
+    let _ = h.step(
+        MIN_SPLASH_MS + TRANSITION_MS + 30,
+        [1280.0, 760.0],
+        vec![key_event(Key::Escape, Modifiers::NONE)],
+        vec![],
+    );
+    assert!(matches!(h.ui.state.phase, AppPhase::Idle));
+}

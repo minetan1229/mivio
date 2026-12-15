@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 use eframe::egui;
 use mivio_app::adapters::{OsClipboard, OsFileDialog, PersistedPrefs, SystemClock};
@@ -52,6 +53,10 @@ impl eframe::App for MivioApp {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, PREFS_STORAGE_KEY, &self.ui.prefs);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.ui.state.cancel_token.store(true, Ordering::Release);
     }
 }
 

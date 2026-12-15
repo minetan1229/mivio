@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use egui::{
     Align, Align2, Color32, ColorImage, Event, FontId, Frame, Key, Layout, Margin, Order, Painter,
-    Pos2, Rect, RichText, Rounding, Sense, Stroke, TextureFilter, TextureHandle, TextureOptions,
-    Vec2,
+    PointerButton, Pos2, Rect, RichText, Rounding, Sense, Stroke, TextureFilter, TextureHandle,
+    TextureOptions, Vec2,
 };
 use mivio_core::cache::DecodedFrame;
 use mivio_core::format::{
@@ -54,6 +54,7 @@ pub struct MivioUi {
     frame_texture: Option<TextureHandle>,
     uploaded_key: Option<(u64, usize, bool)>,
     theme_applied: bool,
+    ime_allowed: Option<bool>,
 }
 
 impl MivioUi {
@@ -71,6 +72,7 @@ impl MivioUi {
             frame_texture: None,
             uploaded_key: None,
             theme_applied: false,
+            ime_allowed: None,
         }
     }
 
@@ -89,10 +91,17 @@ impl MivioUi {
 
         let mut actions = Vec::new();
         for evt in bg_events {
-            if let BgEvent::LoadComplete { ref metadata, .. } = evt {
-                self.prefs.record_opened_file(&metadata.path);
-                self.zoom_mode = ZoomMode::Fit;
-                self.pan_offset = Vec2::ZERO;
+            if let BgEvent::LoadComplete {
+                generation_id,
+                ref metadata,
+                ..
+            } = evt
+            {
+                if generation_id == self.state.active_generation_id {
+                    self.prefs.record_opened_file(&metadata.path);
+                    self.zoom_mode = ZoomMode::Fit;
+                    self.pan_offset = Vec2::ZERO;
+                }
             }
             actions.extend(self.state.handle_bg_event(evt, now_ms));
         }
@@ -120,6 +129,12 @@ impl MivioUi {
 
         if self.jump_modal_open {
             self.render_jump_modal(ctx, &mut actions);
+        }
+
+        let desired_ime = self.jump_modal_open;
+        if self.ime_allowed != Some(desired_ime) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::IMEAllowed(desired_ime));
+            self.ime_allowed = Some(desired_ime);
         }
 
         if self.state.needs_repaint() {
@@ -196,6 +211,13 @@ impl MivioUi {
             return;
         }
 
+        let ctrl_alt_c = ctx
+            .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::ALT, Key::C));
+        if ctrl_alt_c {
+            self.copy_current_csv(clipboard);
+            return;
+        }
+
         let ctrl_c = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::C));
         if ctrl_c {
             self.copy_current_tsv(clipboard);
@@ -224,6 +246,7 @@ impl MivioUi {
         }
 
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab))
+            || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::D))
             || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::I))
         {
             self.state.detail_panel_open = !self.state.detail_panel_open;
@@ -249,7 +272,9 @@ impl MivioUi {
             }
         }
 
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::J)) {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::T))
+            || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::J))
+        {
             if let Some(action) = self.state.jump_t0() {
                 actions.push(action);
             }
@@ -281,6 +306,9 @@ impl MivioUi {
             }
         } else {
             let (right_pressed, left_pressed, right_down, left_down) = ctx.input(|i| {
+                if i.modifiers.any() {
+                    return (false, false, false, false);
+                }
                 let rp = i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::Period);
                 let lp = i.key_pressed(Key::ArrowLeft) || i.key_pressed(Key::Comma);
                 let rd = i.key_down(Key::ArrowRight) || i.key_down(Key::Period);
@@ -310,6 +338,8 @@ impl MivioUi {
         }
 
         let (zoom_fit, zoom_one, zoom_in, zoom_out) = ctx.input(|i| {
+            let no_mods = !i.modifiers.any();
+            let cmd_only = i.modifiers.command && !i.modifiers.alt && !i.modifiers.shift;
             let plus_text = i
                 .events
                 .iter()
@@ -319,10 +349,11 @@ impl MivioUi {
                 .iter()
                 .any(|e| matches!(e, Event::Text(t) if t == "-"));
             (
-                i.key_pressed(Key::Num0),
-                i.key_pressed(Key::Num1),
-                i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals) || plus_text,
-                i.key_pressed(Key::Minus) || minus_text,
+                (no_mods && (i.key_pressed(Key::F) || i.key_pressed(Key::Num0)))
+                    || (cmd_only && i.key_pressed(Key::Num0)),
+                (no_mods || cmd_only) && i.key_pressed(Key::Num1),
+                (no_mods && (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals))) || plus_text,
+                (no_mods && i.key_pressed(Key::Minus)) || minus_text,
             )
         });
 
@@ -644,7 +675,7 @@ impl MivioUi {
         let fill_rect = Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, 2.0));
         painter.rect_filled(
             fill_rect,
-            1.0,
+            0.0,
             theme::with_alpha(theme::ACCENT_PRIMARY, alpha),
         );
 
@@ -792,10 +823,30 @@ impl MivioUi {
                                 .monospace()
                                 .color(theme::TEXT_PRIMARY),
                         );
+                        let res = format!("{}x{}", session.metadata.width, session.metadata.height);
+                        ui.label(RichText::new(res).monospace().color(theme::TEXT_SECONDARY));
                         if !compact {
-                            let res =
-                                format!("{}x{}", session.metadata.width, session.metadata.height);
-                            ui.label(RichText::new(res).monospace().color(theme::TEXT_SECONDARY));
+                            let codec_info = format!(
+                                "{} ({})",
+                                session.metadata.codec_name, session.metadata.pixel_format
+                            );
+                            ui.label(
+                                RichText::new(codec_info)
+                                    .monospace()
+                                    .small()
+                                    .color(theme::TEXT_SECONDARY),
+                            );
+                            if session.metadata.has_non_square_sar() {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "SAR {}:{}",
+                                        session.metadata.sar_num, session.metadata.sar_den
+                                    ))
+                                    .monospace()
+                                    .small()
+                                    .color(theme::STATUS_WARN),
+                                );
+                            }
                             let rate_badge = match session.index.rate_kind() {
                                 StreamRateKind::Cfr => "CFR",
                                 StreamRateKind::Vfr => "VFR",
@@ -824,7 +875,7 @@ impl MivioUi {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let inspector_btn = ui
                             .selectable_label(self.state.detail_panel_open, "Inspector")
-                            .on_hover_text("Toggle Detail Panel (I / Tab)");
+                            .on_hover_text("Toggle Detail Panel (D / Tab)");
                         if inspector_btn.clicked() {
                             self.state.detail_panel_open = !self.state.detail_panel_open;
                         }
@@ -840,7 +891,7 @@ impl MivioUi {
                         if matches!(self.state.phase, AppPhase::Ready { .. })
                             && ui
                                 .button(RichText::new(self.zoom_mode.label()).monospace())
-                                .on_hover_text("Click to toggle Fit / 100% (0 / 1)")
+                                .on_hover_text("Click to toggle Fit / 100% (F / 1)")
                                 .clicked()
                         {
                             self.zoom_mode = match self.zoom_mode {
@@ -969,13 +1020,13 @@ impl MivioUi {
                         let (bar_rect, _) =
                             ui.allocate_exact_size(Vec2::new(260.0, 3.0), Sense::hover());
                         ui.painter()
-                            .rect_filled(bar_rect, 1.0, theme::BORDER_SUBTLE);
+                            .rect_filled(bar_rect, 0.0, theme::BORDER_SUBTLE);
                         let frac = progress.unwrap_or(0.35).clamp(0.05, 1.0);
                         let fill = Rect::from_min_size(
                             bar_rect.min,
                             Vec2::new(bar_rect.width() * frac, bar_rect.height()),
                         );
-                        ui.painter().rect_filled(fill, 1.0, theme::ACCENT_PRIMARY);
+                        ui.painter().rect_filled(fill, 0.0, theme::ACCENT_PRIMARY);
 
                         ui.add_space(8.0);
                         let detail = if scanned > 0 {
@@ -1074,16 +1125,36 @@ impl MivioUi {
             self.pan_offset = Vec2::ZERO;
         }
 
-        if response.dragged() && !matches!(self.zoom_mode, ZoomMode::Fit) {
+        if (response.dragged_by(PointerButton::Primary)
+            || response.dragged_by(PointerButton::Middle))
+            && !matches!(self.zoom_mode, ZoomMode::Fit)
+        {
             self.pan_offset += response.drag_delta();
         }
 
         if response.hovered() {
             let scroll_y = ui.ctx().input(|i| i.raw_scroll_delta.y);
-            if scroll_y > 0.0 {
-                self.adjust_zoom(ZOOM_STEP_FACTOR);
-            } else if scroll_y < 0.0 {
-                self.adjust_zoom(1.0 / ZOOM_STEP_FACTOR);
+            if scroll_y != 0.0 {
+                let factor = if scroll_y > 0.0 {
+                    ZOOM_STEP_FACTOR
+                } else {
+                    1.0 / ZOOM_STEP_FACTOR
+                };
+                let old_scale = match self.zoom_mode {
+                    ZoomMode::Fit => 1.0,
+                    ZoomMode::Scale(s) => s,
+                };
+                self.adjust_zoom(factor);
+                let new_scale = match self.zoom_mode {
+                    ZoomMode::Fit => 1.0,
+                    ZoomMode::Scale(s) => s,
+                };
+                if let Some(hover_pos) = response.hover_pos() {
+                    let safe_center = full_rect.shrink(theme::VIEWPORT_SAFE_MARGIN).center();
+                    let rel = hover_pos - safe_center - self.pan_offset;
+                    let ratio = new_scale / old_scale.max(0.01);
+                    self.pan_offset -= rel * (ratio - 1.0);
+                }
             }
         }
 
@@ -1209,7 +1280,7 @@ impl MivioUi {
             Pos2::new(rect.left() + 4.0, rect.center().y - 3.0),
             Pos2::new(rect.right() - 4.0, rect.center().y + 3.0),
         );
-        painter.rect_filled(track_rect, 1.5, theme::BG_CONTROL);
+        painter.rect_filled(track_rect, 0.0, theme::BG_CONTROL);
 
         let AppPhase::Ready { session, .. } = &self.state.phase else {
             return;
@@ -1225,7 +1296,7 @@ impl MivioUi {
         let playhead_x = x_for(session.displayed_frame);
         let played_rect =
             Rect::from_min_max(track_rect.min, Pos2::new(playhead_x, track_rect.bottom()));
-        painter.rect_filled(played_rect, 1.5, theme::BORDER_FOCUS);
+        painter.rect_filled(played_rect, 0.0, theme::BORDER_FOCUS);
 
         let stride = (total / 400).max(1);
         for entry in session.index.entries().iter().step_by(stride) {
@@ -1311,15 +1382,17 @@ impl MivioUi {
         let mut jump_t0 = false;
         let mut open_jump = false;
 
+        let compact = ui.ctx().screen_rect().width() < theme::COMPACT_WIDTH_THRESHOLD;
         ui.horizontal_centered(|ui| {
-            if ui
-                .button("|<")
-                .on_hover_text("First frame (Home)")
-                .clicked()
+            if !compact
+                && ui
+                    .button("|<")
+                    .on_hover_text("First frame (Home)")
+                    .clicked()
             {
                 jump_target = Some(0);
             }
-            if ui.button("-10").on_hover_text("Shift+Left").clicked() {
+            if !compact && ui.button("-10").on_hover_text("Shift+Left").clicked() {
                 step_delta = Some(-10);
             }
             if ui.button("-1").on_hover_text("Left / ,").clicked() {
@@ -1332,10 +1405,10 @@ impl MivioUi {
             if ui.button("+1").on_hover_text("Right / .").clicked() {
                 step_delta = Some(1);
             }
-            if ui.button("+10").on_hover_text("Shift+Right").clicked() {
+            if !compact && ui.button("+10").on_hover_text("Shift+Right").clicked() {
                 step_delta = Some(10);
             }
-            if ui.button(">|").on_hover_text("Last frame (End)").clicked() {
+            if !compact && ui.button(">|").on_hover_text("Last frame (End)").clicked() {
                 jump_target = Some(total.saturating_sub(1));
             }
 
@@ -1348,17 +1421,19 @@ impl MivioUi {
             {
                 set_t0 = true;
             }
-            if ui
-                .add_enabled(has_t0, egui::Button::new("Jump T0"))
-                .on_hover_text("Jump to T0 (J)")
-                .clicked()
+            if !compact
+                && ui
+                    .add_enabled(has_t0, egui::Button::new("Jump T0"))
+                    .on_hover_text("Jump to T0 (Ctrl+T)")
+                    .clicked()
             {
                 jump_t0 = true;
             }
-            if ui
-                .add_enabled(has_t0, egui::Button::new("Clear T0"))
-                .on_hover_text("Shift+T")
-                .clicked()
+            if !compact
+                && ui
+                    .add_enabled(has_t0, egui::Button::new("Clear T0"))
+                    .on_hover_text("Shift+T")
+                    .clicked()
             {
                 clear_t0 = true;
             }
@@ -1658,8 +1733,10 @@ impl MivioUi {
                 if let Some(action) = self.state.jump_to(idx) {
                     actions.push(action);
                 }
+                self.jump_modal_open = false;
+            } else {
+                self.state.status_notice = Some("Enter a valid 0-based frame index".to_string());
             }
-            self.jump_modal_open = false;
         } else if close {
             self.jump_modal_open = false;
         }
