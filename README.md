@@ -7,11 +7,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/minetan1229/mivio/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/minetan1229/mivio/ci.yml?label=CI&style=flat-square" alt="CI" /></a>
-  <a href="https://github.com/minetan1229/mivio/releases"><img src="https://img.shields.io/github/v/release/minetan1229/mivio?style=flat-square&color=D4F238" alt="Release" /></a>
-  <img src="https://img.shields.io/badge/platform-Windows-16181C?style=flat-square" alt="Platform: Windows" />
-  <img src="https://img.shields.io/badge/built%20with-Rust-16181C?style=flat-square&logo=rust" alt="Built with Rust" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-16181C?style=flat-square" alt="License" /></a>
+  <a href="https://github.com/minetan1229/mivio/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/minetan1229/mivio/ci.yml?label=CI&style=flat" alt="CI" /></a>
+  <a href="https://github.com/minetan1229/mivio/releases"><img src="https://img.shields.io/github/v/release/minetan1229/mivio?style=flat&color=34D399" alt="Release" /></a>
+  <img src="https://img.shields.io/badge/platform-Windows-1A1C22?style=flat" alt="Platform: Windows" />
+  <img src="https://img.shields.io/badge/built%20with-Rust-1A1C22?style=flat&logo=rust" alt="Built with Rust" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-1A1C22?style=flat" alt="License" /></a>
 </p>
 
 `mivio` is a lightweight, zero-runtime-dependency Windows desktop application for inspecting and measuring video frames with exact PTS-ordered indexing and integer rational time math.
@@ -20,7 +20,7 @@
 
 - **Exact Frame Stepping**: PTS-ascending 0-based indexing across CFR, VFR, B-frame, Long-GOP, and rotated smartphone videos with `O(1)` backward stepping inside a 512 MiB byte-budgeted LRU cache.
 - **Precision Time Measurement**: `i128` rational timestamp math (no floating-point drift), adaptive ms/µs precision, custom reference marker `T0` (`Δf` / `Δt`), per-frame interval `dt`, and automatic `CFR` / `VFR` / `DROP` / `DUP` detection.
-- **Optical-Instrument UI**: Achromatic dark workspace (`#0D0E10`) with `Optic Volt (#D4F238)` precision markers, physical 1:1 pixel zoom, cursor-centered zoom/pan, and background-loaded startup that settles to 0% idle CPU.
+- **Modern Rounded UI**: Soft dark workspace (`#111216`) with `Soft Mint (#34D399)` accents, floating rounded controls, pill-rounded timeline scrubber, physical 1:1 pixel zoom, cursor-centered zoom/pan, and background-loaded startup that settles to 0% idle CPU.
 - **One-Key Evidence Export**: Lossless PNG frame save, opaque RGBA clipboard copy, and 11-column TSV/CSV measurement row copy.
 - **Portable Windows Distribution**: Statically linked CRT (`+crt-static`) with bundled UCRT-only LGPL v3.0 FFmpeg DLLs—extract and run with no VC++ Redistributable required.
 

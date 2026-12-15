@@ -2,32 +2,71 @@ use egui::{
     Color32, FontFamily, FontId, Margin, Rounding, Shadow, Stroke, Style, TextStyle, Visuals,
 };
 
-pub const BG_CANVAS: Color32 = Color32::from_rgb(0x0D, 0x0E, 0x10);
-pub const BG_PANEL: Color32 = Color32::from_rgb(0x16, 0x18, 0x1C);
-pub const BG_CONTROL: Color32 = Color32::from_rgb(0x1F, 0x22, 0x28);
-pub const BG_HOVER: Color32 = Color32::from_rgb(0x28, 0x2C, 0x34);
-pub const BG_ACTIVE: Color32 = Color32::from_rgb(0x32, 0x37, 0x41);
-pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(0x2A, 0x2E, 0x37);
-pub const BORDER_FOCUS: Color32 = Color32::from_rgb(0x46, 0x4C, 0x59);
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xE8, 0xEA, 0xEE);
-pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(0x94, 0x9B, 0xA8);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x5C, 0x63, 0x70);
-pub const ACCENT_PRIMARY: Color32 = Color32::from_rgb(0xD4, 0xF2, 0x38);
-pub const TEXT_ON_ACCENT: Color32 = Color32::from_rgb(0x0D, 0x0E, 0x10);
-pub const ACCENT_TINT: Color32 = Color32::from_rgba_premultiplied(0x20, 0x24, 0x08, 0x26);
-pub const ACCENT_T0_TICK: Color32 = Color32::from_rgba_premultiplied(0x6A, 0x79, 0x1C, 0x80);
-pub const HUD_BACKING: Color32 = Color32::from_rgba_premultiplied(0x0A, 0x0A, 0x0C, 0xBF);
-pub const STATUS_WARN: Color32 = Color32::from_rgb(0xF5, 0x9E, 0x0B);
-pub const STATUS_ERR: Color32 = Color32::from_rgb(0xEF, 0x44, 0x44);
-pub const SHADOW_COLOR: Color32 = Color32::from_rgba_premultiplied(0x00, 0x00, 0x00, 0x66);
+pub const BG_CANVAS: Color32 = Color32::from_rgb(0x11, 0x12, 0x16);
+pub const BG_PANEL: Color32 = Color32::from_rgb(0x1A, 0x1C, 0x22);
+pub const BG_CONTROL: Color32 = Color32::from_rgb(0x24, 0x27, 0x30);
+pub const BG_HOVER: Color32 = Color32::from_rgb(0x2E, 0x32, 0x3D);
+pub const BG_ACTIVE: Color32 = Color32::from_rgb(0x39, 0x3E, 0x4B);
+pub const BORDER_SUBTLE: Color32 = Color32::from_rgba_premultiplied(0x14, 0x14, 0x14, 0x14);
+pub const BORDER_FOCUS: Color32 = Color32::from_rgba_premultiplied(0x1A, 0x6A, 0x4D, 0x80);
+pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xF1, 0xF3, 0xF5);
+pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(0x9C, 0xA3, 0xAF);
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x63, 0x69, 0x76);
+pub const ACCENT_PRIMARY: Color32 = Color32::from_rgb(0x34, 0xD3, 0x99);
+pub const TEXT_ON_ACCENT: Color32 = Color32::from_rgb(0x0E, 0x11, 0x14);
+pub const ACCENT_TINT: Color32 = Color32::from_rgba_premultiplied(0x07, 0x1E, 0x16, 0x24);
+pub const ACCENT_T0_MARKER: Color32 = Color32::from_rgba_premultiplied(0x24, 0x94, 0x6B, 0xB3);
+pub const HUD_BACKING: Color32 = Color32::from_rgba_premultiplied(0x10, 0x12, 0x15, 0xCC);
+pub const STATUS_WARN: Color32 = Color32::from_rgb(0xFB, 0xBF, 0x24);
+pub const STATUS_ERR: Color32 = Color32::from_rgb(0xF8, 0x71, 0x71);
+pub const SHADOW_FLOATING: Color32 = Color32::from_rgba_premultiplied(0x00, 0x00, 0x00, 0x55);
+pub const SHADOW_TRANSIENT: Color32 = Color32::from_rgba_premultiplied(0x00, 0x00, 0x00, 0x66);
+pub const SHADOW_HUD: Color32 = Color32::from_rgba_premultiplied(0x00, 0x00, 0x00, 0x40);
 
-pub const TOP_BAR_HEIGHT: f32 = 28.0;
+pub const RADIUS_DOCK: f32 = 14.0;
+pub const RADIUS_CARD: f32 = 12.0;
+pub const RADIUS_HUD: f32 = 10.0;
+pub const RADIUS_CONTROL: f32 = 8.0;
+pub const RADIUS_PILL: f32 = 18.0;
+
+pub const TOP_BAR_HEIGHT: f32 = 34.0;
 pub const TIMELINE_HEIGHT: f32 = 36.0;
-pub const TRANSPORT_HEIGHT: f32 = 36.0;
+pub const TRANSPORT_HEIGHT: f32 = 40.0;
+pub const DOCK_OUTER_MARGIN: f32 = 10.0;
+pub const DOCK_MAX_WIDTH: f32 = 960.0;
 pub const DETAIL_PANEL_WIDTH: f32 = 320.0;
+pub const DETAIL_CARD_MARGIN: f32 = 8.0;
 pub const VIEWPORT_SAFE_MARGIN: f32 = 8.0;
 pub const COMPACT_WIDTH_THRESHOLD: f32 = 800.0;
 pub const OVERLAY_PANEL_THRESHOLD: f32 = 960.0;
+pub const WIDE_LAYOUT_THRESHOLD: f32 = 1600.0;
+
+pub fn floating_shadow() -> Shadow {
+    Shadow {
+        offset: egui::vec2(0.0, 6.0),
+        blur: 20.0,
+        spread: 0.0,
+        color: SHADOW_FLOATING,
+    }
+}
+
+pub fn transient_shadow() -> Shadow {
+    Shadow {
+        offset: egui::vec2(0.0, 8.0),
+        blur: 24.0,
+        spread: 0.0,
+        color: SHADOW_TRANSIENT,
+    }
+}
+
+pub fn hud_shadow() -> Shadow {
+    Shadow {
+        offset: egui::vec2(0.0, 3.0),
+        blur: 10.0,
+        spread: 0.0,
+        color: SHADOW_HUD,
+    }
+}
 
 pub fn with_alpha(color: Color32, alpha_factor: f32) -> Color32 {
     let clamped = alpha_factor.clamp(0.0, 1.0);
@@ -44,61 +83,56 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.warn_fg_color = STATUS_WARN;
     visuals.error_fg_color = STATUS_ERR;
 
-    visuals.window_rounding = Rounding::same(4.0);
-    visuals.menu_rounding = Rounding::same(4.0);
+    visuals.window_rounding = Rounding::same(RADIUS_CARD);
+    visuals.menu_rounding = Rounding::same(RADIUS_CARD);
     visuals.window_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
-    visuals.window_shadow = Shadow {
-        offset: egui::vec2(0.0, 4.0),
-        blur: 12.0,
-        spread: 0.0,
-        color: SHADOW_COLOR,
-    };
-    visuals.popup_shadow = visuals.window_shadow;
+    visuals.window_shadow = transient_shadow();
+    visuals.popup_shadow = transient_shadow();
 
     visuals.selection.bg_fill = ACCENT_TINT;
-    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT_PRIMARY);
+    visuals.selection.stroke = Stroke::NONE;
 
     visuals.widgets.noninteractive.bg_fill = BG_PANEL;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::NONE;
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.noninteractive.rounding = Rounding::same(3.0);
+    visuals.widgets.noninteractive.rounding = Rounding::same(RADIUS_CONTROL);
 
     visuals.widgets.inactive.bg_fill = BG_CONTROL;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.inactive.bg_stroke = Stroke::NONE;
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.inactive.rounding = Rounding::same(3.0);
+    visuals.widgets.inactive.rounding = Rounding::same(RADIUS_CONTROL);
 
     visuals.widgets.hovered.bg_fill = BG_HOVER;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BORDER_FOCUS);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.hovered.rounding = Rounding::same(3.0);
+    visuals.widgets.hovered.rounding = Rounding::same(RADIUS_CONTROL);
 
     visuals.widgets.active.bg_fill = BG_ACTIVE;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT_PRIMARY);
+    visuals.widgets.active.bg_stroke = Stroke::NONE;
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.active.rounding = Rounding::same(3.0);
+    visuals.widgets.active.rounding = Rounding::same(RADIUS_CONTROL);
 
     let mut style = Style {
         visuals,
         ..Style::default()
     };
 
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.window_margin = Margin::same(8.0);
-    style.spacing.button_padding = egui::vec2(8.0, 4.0);
-    style.spacing.interact_size = egui::vec2(32.0, 24.0);
-    style.spacing.slider_width = 120.0;
+    style.spacing.item_spacing = egui::vec2(10.0, 8.0);
+    style.spacing.window_margin = Margin::same(10.0);
+    style.spacing.button_padding = egui::vec2(12.0, 6.0);
+    style.spacing.interact_size = egui::vec2(36.0, 30.0);
+    style.spacing.slider_width = 132.0;
 
     style.text_styles.insert(
         TextStyle::Heading,
-        FontId::new(18.0, FontFamily::Proportional),
+        FontId::new(20.0, FontFamily::Proportional),
     );
     style
         .text_styles
-        .insert(TextStyle::Body, FontId::new(13.0, FontFamily::Proportional));
+        .insert(TextStyle::Body, FontId::new(13.5, FontFamily::Proportional));
     style.text_styles.insert(
         TextStyle::Button,
-        FontId::new(12.5, FontFamily::Proportional),
+        FontId::new(13.0, FontFamily::Proportional),
     );
     style.text_styles.insert(
         TextStyle::Monospace,
@@ -106,7 +140,7 @@ pub fn apply_theme(ctx: &egui::Context) {
     );
     style.text_styles.insert(
         TextStyle::Small,
-        FontId::new(11.0, FontFamily::Proportional),
+        FontId::new(11.5, FontFamily::Proportional),
     );
 
     ctx.set_style(style);

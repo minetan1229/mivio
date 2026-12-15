@@ -569,121 +569,53 @@ impl MivioUi {
 
     fn paint_boot_visuals(&self, painter: &Painter, rect: Rect, alpha: f32) {
         let center = rect.center();
-        let mark_half = 28.0;
-        let bracket = 12.0;
-        let mark_center = Pos2::new(center.x, center.y - 34.0);
-        let mark_rect = Rect::from_center_size(mark_center, Vec2::splat(mark_half * 2.0));
-
-        let bracket_stroke = Stroke::new(2.0_f32, theme::with_alpha(theme::TEXT_PRIMARY, alpha));
-        let accent_stroke = Stroke::new(2.0_f32, theme::with_alpha(theme::ACCENT_PRIMARY, alpha));
-
-        painter.line_segment(
-            [
-                mark_rect.left_top(),
-                Pos2::new(mark_rect.left() + bracket, mark_rect.top()),
-            ],
-            bracket_stroke,
-        );
-        painter.line_segment(
-            [
-                mark_rect.left_top(),
-                Pos2::new(mark_rect.left(), mark_rect.top() + bracket),
-            ],
-            bracket_stroke,
-        );
-        painter.line_segment(
-            [
-                mark_rect.right_top(),
-                Pos2::new(mark_rect.right() - bracket, mark_rect.top()),
-            ],
-            accent_stroke,
-        );
-        painter.line_segment(
-            [
-                mark_rect.right_top(),
-                Pos2::new(mark_rect.right(), mark_rect.top() + bracket),
-            ],
-            accent_stroke,
-        );
-        painter.line_segment(
-            [
-                mark_rect.left_bottom(),
-                Pos2::new(mark_rect.left() + bracket, mark_rect.bottom()),
-            ],
-            bracket_stroke,
-        );
-        painter.line_segment(
-            [
-                mark_rect.left_bottom(),
-                Pos2::new(mark_rect.left(), mark_rect.bottom() - bracket),
-            ],
-            bracket_stroke,
-        );
-        painter.line_segment(
-            [
-                mark_rect.right_bottom(),
-                Pos2::new(mark_rect.right() - bracket, mark_rect.bottom()),
-            ],
-            bracket_stroke,
-        );
-        painter.line_segment(
-            [
-                mark_rect.right_bottom(),
-                Pos2::new(mark_rect.right(), mark_rect.bottom() - bracket),
-            ],
-            bracket_stroke,
-        );
-
-        let bar_h = 16.0;
-        let bar_gap = 8.0;
-        for i in -1..=1 {
-            let x = mark_center.x + (i as f32) * bar_gap;
-            let stroke = if i == 0 {
-                accent_stroke
-            } else {
-                Stroke::new(2.0_f32, theme::with_alpha(theme::TEXT_SECONDARY, alpha))
-            };
-            painter.line_segment(
-                [
-                    Pos2::new(x, mark_center.y - bar_h * 0.5),
-                    Pos2::new(x, mark_center.y + bar_h * 0.5),
-                ],
-                stroke,
-            );
-        }
-
-        painter.text(
-            Pos2::new(center.x, center.y + 14.0),
-            Align2::CENTER_CENTER,
-            "mivio",
-            FontId::proportional(20.0),
+        let wordmark_font = FontId::proportional(26.0);
+        let wordmark_pos = Pos2::new(center.x - 6.0, center.y - 16.0);
+        let galley = painter.layout_no_wrap(
+            "mivio".to_string(),
+            wordmark_font,
             theme::with_alpha(theme::TEXT_PRIMARY, alpha),
+        );
+        let text_half_w = galley.size().x * 0.5;
+        painter.galley(
+            Pos2::new(
+                wordmark_pos.x - text_half_w,
+                wordmark_pos.y - galley.size().y * 0.5,
+            ),
+            galley,
+            theme::with_alpha(theme::TEXT_PRIMARY, alpha),
+        );
+        painter.circle_filled(
+            Pos2::new(wordmark_pos.x + text_half_w + 10.0, wordmark_pos.y + 3.0),
+            4.0,
+            theme::with_alpha(theme::ACCENT_PRIMARY, alpha),
         );
 
         let (progress, status_text) = self.boot_progress_info();
-        let bar_width = 220.0;
+        let bar_width = 200.0;
+        let bar_height = 4.0;
         let bar_rect = Rect::from_center_size(
-            Pos2::new(center.x, center.y + 42.0),
-            Vec2::new(bar_width, 2.0),
+            Pos2::new(center.x, center.y + 14.0),
+            Vec2::new(bar_width, bar_height),
         );
         painter.rect_filled(
             bar_rect,
-            1.0,
-            theme::with_alpha(theme::BORDER_SUBTLE, alpha),
+            Rounding::same(bar_height * 0.5),
+            theme::with_alpha(theme::BG_CONTROL, alpha),
         );
-        let fill_w = bar_width * progress.clamp(0.05, 1.0);
-        let fill_rect = Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, 2.0));
+        let fill_w = (bar_width * progress.clamp(0.08, 1.0)).max(bar_height);
+        let fill_rect = Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, bar_height));
         painter.rect_filled(
             fill_rect,
-            0.0,
+            Rounding::same(bar_height * 0.5),
             theme::with_alpha(theme::ACCENT_PRIMARY, alpha),
         );
 
         painter.text(
-            Pos2::new(center.x, center.y + 60.0),
+            Pos2::new(center.x, center.y + 34.0),
             Align2::CENTER_CENTER,
             status_text,
-            FontId::monospace(11.5),
+            FontId::proportional(11.5),
             theme::with_alpha(theme::TEXT_SECONDARY, alpha),
         );
     }
@@ -706,16 +638,16 @@ impl MivioUi {
                     let frac = cli_progress.unwrap_or(0.5);
                     let pct = 0.5 + frac * 0.5;
                     let text = if *cli_scanned_packets > 0 {
-                        format!("{} ({} pkts)", phase.label(), cli_scanned_packets)
+                        format!("{} ({} frames)", phase.label(), cli_scanned_packets)
                     } else {
                         phase.label().to_string()
                     };
                     return (pct, text);
                 }
                 match (*config_loaded, *ffmpeg_ready) {
-                    (false, false) => (0.15, "Loading preferences...".to_string()),
-                    (true, false) => (0.45, "Initializing FFmpeg decoder...".to_string()),
-                    (false, true) => (0.65, "Finalizing preferences...".to_string()),
+                    (false, false) => (0.2, "Starting up...".to_string()),
+                    (true, false) => (0.5, "Starting up...".to_string()),
+                    (false, true) => (0.7, "Starting up...".to_string()),
                     (true, true) => (1.0, "Ready".to_string()),
                 }
             }
@@ -762,16 +694,24 @@ impl MivioUi {
                     self.render_detail_overlay(ctx, clipboard, dialog, actions);
                 } else {
                     egui::SidePanel::right("mivio_detail_panel")
-                        .exact_width(theme::DETAIL_PANEL_WIDTH)
+                        .exact_width(theme::DETAIL_PANEL_WIDTH + theme::DETAIL_CARD_MARGIN * 2.0)
                         .resizable(false)
                         .frame(
                             Frame::none()
-                                .fill(theme::BG_PANEL)
-                                .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
-                                .inner_margin(Margin::same(12.0)),
+                                .fill(theme::BG_CANVAS)
+                                .inner_margin(Margin::same(theme::DETAIL_CARD_MARGIN)),
                         )
                         .show(ctx, |ui| {
-                            self.render_detail_contents(ui, clipboard, dialog, actions);
+                            Frame::none()
+                                .fill(theme::BG_PANEL)
+                                .rounding(Rounding::same(theme::RADIUS_CARD))
+                                .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+                                .shadow(theme::floating_shadow())
+                                .inner_margin(Margin::same(14.0))
+                                .show(ui, |ui| {
+                                    ui.set_min_height(ui.available_height());
+                                    self.render_detail_contents(ui, clipboard, dialog, actions);
+                                });
                         });
                 }
             }
@@ -800,52 +740,51 @@ impl MivioUi {
             .frame(
                 Frame::none()
                     .fill(theme::BG_PANEL)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
-                    .inner_margin(Margin::symmetric(10.0, 3.0)),
+                    .inner_margin(Margin::symmetric(14.0, 4.0)),
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new("mivio").strong().color(theme::TEXT_PRIMARY));
-                    let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
+                    ui.label(
+                        RichText::new("mivio")
+                            .strong()
+                            .size(14.5)
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                    let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
                     ui.painter()
-                        .circle_filled(dot_rect.center(), 2.5, theme::ACCENT_PRIMARY);
+                        .circle_filled(dot_rect.center(), 3.5, theme::ACCENT_PRIMARY);
 
-                    ui.separator();
+                    ui.add_space(4.0);
 
-                    if ui.button("Open").on_hover_text("Ctrl+O").clicked() {
+                    if ui
+                        .add(ghost_button("Open"))
+                        .on_hover_text("Ctrl+O")
+                        .clicked()
+                    {
                         self.trigger_open_dialog(dialog, actions);
                     }
 
                     if let AppPhase::Ready { session, .. } = &self.state.phase {
-                        ui.separator();
+                        ui.add_space(4.0);
                         ui.label(
                             RichText::new(&session.metadata.file_name)
-                                .monospace()
+                                .strong()
                                 .color(theme::TEXT_PRIMARY),
                         );
                         let res = format!("{}x{}", session.metadata.width, session.metadata.height);
-                        ui.label(RichText::new(res).monospace().color(theme::TEXT_SECONDARY));
+                        render_meta_pill(ui, &res, theme::TEXT_SECONDARY);
                         if !compact {
                             let codec_info = format!(
-                                "{} ({})",
+                                "{} · {}",
                                 session.metadata.codec_name, session.metadata.pixel_format
                             );
-                            ui.label(
-                                RichText::new(codec_info)
-                                    .monospace()
-                                    .small()
-                                    .color(theme::TEXT_SECONDARY),
-                            );
+                            render_meta_pill(ui, &codec_info, theme::TEXT_SECONDARY);
                             if session.metadata.has_non_square_sar() {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "SAR {}:{}",
-                                        session.metadata.sar_num, session.metadata.sar_den
-                                    ))
-                                    .monospace()
-                                    .small()
-                                    .color(theme::STATUS_WARN),
+                                let sar = format!(
+                                    "SAR {}:{}",
+                                    session.metadata.sar_num, session.metadata.sar_den
                                 );
+                                render_meta_pill(ui, &sar, theme::STATUS_WARN);
                             }
                             let rate_badge = match session.index.rate_kind() {
                                 StreamRateKind::Cfr => "CFR",
@@ -856,33 +795,28 @@ impl MivioUi {
                                 StreamRateKind::Vfr => theme::STATUS_WARN,
                                 _ => theme::TEXT_SECONDARY,
                             };
-                            ui.label(
-                                RichText::new(rate_badge)
-                                    .monospace()
-                                    .small()
-                                    .color(badge_color),
-                            );
+                            render_meta_pill(ui, rate_badge, badge_color);
                         }
                     }
 
                     if let Some(notice) = &self.state.status_notice {
                         if !compact {
-                            ui.separator();
+                            ui.add_space(6.0);
                             ui.label(RichText::new(notice).small().color(theme::ACCENT_PRIMARY));
                         }
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let inspector_btn = ui
-                            .selectable_label(self.state.detail_panel_open, "Inspector")
-                            .on_hover_text("Toggle Detail Panel (D / Tab)");
+                            .add(toggle_button("Inspector", self.state.detail_panel_open))
+                            .on_hover_text("Toggle Detail Card (D / Tab)");
                         if inspector_btn.clicked() {
                             self.state.detail_panel_open = !self.state.detail_panel_open;
                         }
 
                         let hud_btn = ui
-                            .selectable_label(self.state.hud_visible, "HUD")
-                            .on_hover_text("Toggle Minimal HUD (H)");
+                            .add(toggle_button("HUD", self.state.hud_visible))
+                            .on_hover_text("Toggle Pill HUD (H)");
                         if hud_btn.clicked() {
                             self.state.hud_visible = !self.state.hud_visible;
                             self.prefs.hud_visible = self.state.hud_visible;
@@ -890,7 +824,11 @@ impl MivioUi {
 
                         if matches!(self.state.phase, AppPhase::Ready { .. })
                             && ui
-                                .button(RichText::new(self.zoom_mode.label()).monospace())
+                                .add(ghost_button_rich(
+                                    RichText::new(self.zoom_mode.label())
+                                        .monospace()
+                                        .color(theme::TEXT_PRIMARY),
+                                ))
                                 .on_hover_text("Click to toggle Fit / 100% (F / 1)")
                                 .clicked()
                         {
@@ -918,48 +856,52 @@ impl MivioUi {
             Frame::none()
                 .fill(theme::BG_PANEL)
                 .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
-                .rounding(Rounding::same(4.0))
-                .inner_margin(Margin::same(24.0))
+                .rounding(Rounding::same(theme::RADIUS_CARD))
+                .shadow(theme::floating_shadow())
+                .inner_margin(Margin::same(28.0))
                 .show(ui, |ui| {
                     ui.set_max_width(420.0);
                     ui.vertical_centered(|ui| {
                         ui.label(
-                            RichText::new("Drop a video file to measure")
-                                .size(16.0)
+                            RichText::new("Drop a video file to play")
+                                .size(18.0)
                                 .strong()
                                 .color(theme::TEXT_PRIMARY),
                         );
                         ui.add_space(6.0);
                         ui.label(
-                            RichText::new("MP4 / MKV / MOV / WebM / AVI / MPEG-TS")
-                                .monospace()
+                            RichText::new("MP4 · MKV · MOV · WebM · AVI · MPEG-TS")
                                 .small()
                                 .color(theme::TEXT_SECONDARY),
                         );
-                        ui.add_space(14.0);
+                        ui.add_space(16.0);
                         let btn = egui::Button::new(
                             RichText::new("Open Video (Ctrl+O)")
                                 .strong()
                                 .color(theme::TEXT_ON_ACCENT),
                         )
-                        .fill(theme::ACCENT_PRIMARY);
+                        .fill(theme::ACCENT_PRIMARY)
+                        .stroke(Stroke::NONE)
+                        .rounding(Rounding::same(theme::RADIUS_CONTROL));
                         if ui.add(btn).clicked() {
                             open_clicked = true;
                         }
 
                         if !self.prefs.recent_files.is_empty() {
-                            ui.add_space(18.0);
+                            ui.add_space(20.0);
                             ui.label(
                                 RichText::new("Recent Files")
                                     .small()
                                     .color(theme::TEXT_MUTED),
                             );
-                            ui.add_space(4.0);
+                            ui.add_space(6.0);
                             for path in &self.prefs.recent_files {
                                 let name =
                                     path.file_name().and_then(|s| s.to_str()).unwrap_or("video");
                                 if ui
-                                    .button(RichText::new(name).monospace().small())
+                                    .add(ghost_button_rich(
+                                        RichText::new(name).small().color(theme::TEXT_SECONDARY),
+                                    ))
                                     .on_hover_text(path.display().to_string())
                                     .clicked()
                                 {
@@ -1005,42 +947,45 @@ impl MivioUi {
             Frame::none()
                 .fill(theme::BG_PANEL)
                 .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
-                .rounding(Rounding::same(4.0))
-                .inner_margin(Margin::same(20.0))
+                .rounding(Rounding::same(theme::RADIUS_CARD))
+                .shadow(theme::floating_shadow())
+                .inner_margin(Margin::same(24.0))
                 .show(ui, |ui| {
                     ui.set_max_width(360.0);
                     ui.vertical_centered(|ui| {
                         ui.label(
                             RichText::new(&file_label)
-                                .monospace()
                                 .strong()
                                 .color(theme::TEXT_PRIMARY),
                         );
-                        ui.add_space(8.0);
+                        ui.add_space(12.0);
+                        let bar_h = 4.0;
                         let (bar_rect, _) =
-                            ui.allocate_exact_size(Vec2::new(260.0, 3.0), Sense::hover());
-                        ui.painter()
-                            .rect_filled(bar_rect, 0.0, theme::BORDER_SUBTLE);
-                        let frac = progress.unwrap_or(0.35).clamp(0.05, 1.0);
+                            ui.allocate_exact_size(Vec2::new(240.0, bar_h), Sense::hover());
+                        ui.painter().rect_filled(
+                            bar_rect,
+                            Rounding::same(bar_h * 0.5),
+                            theme::BG_CONTROL,
+                        );
+                        let frac = progress.unwrap_or(0.35).clamp(0.08, 1.0);
                         let fill = Rect::from_min_size(
                             bar_rect.min,
-                            Vec2::new(bar_rect.width() * frac, bar_rect.height()),
+                            Vec2::new((bar_rect.width() * frac).max(bar_h), bar_h),
                         );
-                        ui.painter().rect_filled(fill, 0.0, theme::ACCENT_PRIMARY);
+                        ui.painter().rect_filled(
+                            fill,
+                            Rounding::same(bar_h * 0.5),
+                            theme::ACCENT_PRIMARY,
+                        );
 
-                        ui.add_space(8.0);
+                        ui.add_space(10.0);
                         let detail = if scanned > 0 {
-                            format!("{phase_label} ({scanned} pkts)")
+                            format!("{phase_label} ({scanned} frames)")
                         } else {
                             phase_label
                         };
-                        ui.label(
-                            RichText::new(detail)
-                                .monospace()
-                                .small()
-                                .color(theme::TEXT_SECONDARY),
-                        );
-                        ui.add_space(12.0);
+                        ui.label(RichText::new(detail).small().color(theme::TEXT_SECONDARY));
+                        ui.add_space(14.0);
                         if ui.button("Cancel (Esc)").clicked() {
                             cancel_clicked = true;
                         }
@@ -1074,25 +1019,22 @@ impl MivioUi {
             Frame::none()
                 .fill(theme::BG_PANEL)
                 .stroke(Stroke::new(1.0_f32, theme::STATUS_ERR))
-                .rounding(Rounding::same(4.0))
-                .inner_margin(Margin::same(20.0))
+                .rounding(Rounding::same(theme::RADIUS_CARD))
+                .shadow(theme::floating_shadow())
+                .inner_margin(Margin::same(24.0))
                 .show(ui, |ui| {
                     ui.set_max_width(420.0);
                     ui.vertical_centered(|ui| {
                         ui.label(
                             RichText::new("Unable to open video")
                                 .strong()
+                                .size(16.0)
                                 .color(theme::STATUS_ERR),
                         );
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(&message)
-                                .monospace()
-                                .small()
-                                .color(theme::TEXT_PRIMARY),
-                        );
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(&message).small().color(theme::TEXT_PRIMARY));
                         if recoverable {
-                            ui.add_space(12.0);
+                            ui.add_space(14.0);
                             ui.horizontal(|ui| {
                                 if ui.button("Open Another (Ctrl+O)").clicked() {
                                     open_clicked = true;
@@ -1210,23 +1152,24 @@ impl MivioUi {
         ];
         if !hud.anomalies.is_empty() {
             let flags: Vec<&str> = hud.anomalies.iter().map(|a| a.as_str()).collect();
-            lines.push(format!("ANOMALY: {}", flags.join(" | ")));
+            lines.push(format!("ANOMALY: {}", flags.join(" · ")));
         }
 
-        let font = FontId::monospace(12.0);
-        let line_h = 16.0;
+        let font = FontId::monospace(13.0);
+        let line_h = 18.0;
         let pad_x = 10.0;
-        let pad_y = 7.0;
+        let pad_y = 6.0;
         let max_chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(20);
-        let box_w = (max_chars as f32 * 7.4 + pad_x * 2.0).min(safe_rect.width());
+        let box_w = (max_chars as f32 * 8.0 + pad_x * 2.0).min(safe_rect.width());
         let box_h = lines.len() as f32 * line_h + pad_y * 2.0;
 
         let hud_rect = Rect::from_min_size(
-            Pos2::new(safe_rect.left() + 6.0, safe_rect.top() + 6.0),
+            Pos2::new(safe_rect.left() + 8.0, safe_rect.top() + 8.0),
             Vec2::new(box_w, box_h),
         );
-        painter.rect_filled(hud_rect, 4.0, theme::HUD_BACKING);
-        painter.rect_stroke(hud_rect, 4.0, Stroke::new(1.0_f32, theme::BORDER_SUBTLE));
+        let rounding = Rounding::same(theme::RADIUS_HUD);
+        painter.add(theme::hud_shadow().as_shape(hud_rect, rounding));
+        painter.rect_filled(hud_rect, rounding, theme::HUD_BACKING);
 
         for (i, line) in lines.iter().enumerate() {
             let color = if i == 3 {
@@ -1255,19 +1198,50 @@ impl MivioUi {
         now_ms: u64,
         actions: &mut Vec<WorkerAction>,
     ) {
-        let total_h = theme::TIMELINE_HEIGHT + theme::TRANSPORT_HEIGHT;
+        let screen_w = ctx.screen_rect().width();
+        let inner_h = theme::TIMELINE_HEIGHT + theme::TRANSPORT_HEIGHT + 16.0;
+        let total_h = inner_h + theme::DOCK_OUTER_MARGIN * 2.0;
         egui::TopBottomPanel::bottom("mivio_bottom_dock")
             .exact_height(total_h)
             .frame(
                 Frame::none()
-                    .fill(theme::BG_PANEL)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
-                    .inner_margin(Margin::symmetric(10.0, 4.0)),
+                    .fill(theme::BG_CANVAS)
+                    .inner_margin(Margin::symmetric(
+                        theme::DOCK_OUTER_MARGIN,
+                        theme::DOCK_OUTER_MARGIN,
+                    )),
             )
             .show(ctx, |ui| {
-                self.render_timeline(ui, actions);
-                ui.add_space(4.0);
-                self.render_transport(ui, now_ms, actions);
+                let avail_w = ui.available_width();
+                let dock_w = if screen_w >= theme::WIDE_LAYOUT_THRESHOLD {
+                    avail_w.min(theme::DOCK_MAX_WIDTH)
+                } else {
+                    avail_w
+                };
+                let side_pad = ((avail_w - dock_w) * 0.5).max(0.0);
+                ui.horizontal(|ui| {
+                    if side_pad > 0.0 {
+                        ui.add_space(side_pad);
+                    }
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(dock_w, inner_h),
+                        Layout::top_down(Align::LEFT),
+                        |ui| {
+                            Frame::none()
+                                .fill(theme::BG_PANEL)
+                                .rounding(Rounding::same(theme::RADIUS_DOCK))
+                                .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+                                .shadow(theme::floating_shadow())
+                                .inner_margin(Margin::symmetric(14.0, 8.0))
+                                .show(ui, |ui| {
+                                    ui.set_width((dock_w - 28.0).max(120.0));
+                                    self.render_timeline(ui, actions);
+                                    ui.add_space(4.0);
+                                    self.render_transport(ui, now_ms, actions);
+                                });
+                        },
+                    );
+                });
             });
     }
 
@@ -1276,11 +1250,14 @@ impl MivioUi {
         let (rect, response) = ui.allocate_exact_size(desired, Sense::click_and_drag());
         let painter = ui.painter_at(rect);
 
+        let hovered_or_dragged = response.hovered() || response.dragged();
+        let track_h = if hovered_or_dragged { 8.0 } else { 6.0 };
+        let track_radius = track_h * 0.5;
         let track_rect = Rect::from_min_max(
-            Pos2::new(rect.left() + 4.0, rect.center().y - 3.0),
-            Pos2::new(rect.right() - 4.0, rect.center().y + 3.0),
+            Pos2::new(rect.left() + 8.0, rect.center().y - track_radius),
+            Pos2::new(rect.right() - 8.0, rect.center().y + track_radius),
         );
-        painter.rect_filled(track_rect, 0.0, theme::BG_CONTROL);
+        painter.rect_filled(track_rect, Rounding::same(track_radius), theme::BG_CONTROL);
 
         let AppPhase::Ready { session, .. } = &self.state.phase else {
             return;
@@ -1294,9 +1271,20 @@ impl MivioUi {
         };
 
         let playhead_x = x_for(session.displayed_frame);
-        let played_rect =
-            Rect::from_min_max(track_rect.min, Pos2::new(playhead_x, track_rect.bottom()));
-        painter.rect_filled(played_rect, 0.0, theme::BORDER_FOCUS);
+        if playhead_x > track_rect.left() {
+            let played_rect = Rect::from_min_max(
+                track_rect.min,
+                Pos2::new(
+                    playhead_x.max(track_rect.left() + track_h),
+                    track_rect.bottom(),
+                ),
+            );
+            painter.rect_filled(
+                played_rect,
+                Rounding::same(track_radius),
+                theme::ACCENT_PRIMARY,
+            );
+        }
 
         let stride = (total / 400).max(1);
         for entry in session.index.entries().iter().step_by(stride) {
@@ -1304,10 +1292,10 @@ impl MivioUi {
             if entry.is_keyframe {
                 painter.line_segment(
                     [
-                        Pos2::new(x, track_rect.bottom() + 2.0),
+                        Pos2::new(x, track_rect.bottom() + 3.0),
                         Pos2::new(x, track_rect.bottom() + 6.0),
                     ],
-                    Stroke::new(1.0_f32, theme::BORDER_FOCUS),
+                    Stroke::new(1.0_f32, theme::BG_ACTIVE),
                 );
             }
             if entry
@@ -1315,32 +1303,39 @@ impl MivioUi {
                 .iter()
                 .any(|a| matches!(a, AnomalyFlag::Drop | AnomalyFlag::Dup))
             {
-                painter.line_segment(
-                    [
-                        Pos2::new(x, track_rect.top() - 5.0),
-                        Pos2::new(x, track_rect.top() - 1.0),
-                    ],
-                    Stroke::new(1.5_f32, theme::STATUS_WARN),
+                painter.circle_filled(
+                    Pos2::new(x, track_rect.top() - 4.0),
+                    2.0,
+                    theme::STATUS_WARN,
                 );
             }
         }
 
         if let Some(t0) = session.t0_frame {
             let t0_x = x_for(t0);
-            painter.line_segment(
-                [
-                    Pos2::new(t0_x, rect.top() + 2.0),
-                    Pos2::new(t0_x, rect.bottom() - 2.0),
-                ],
-                Stroke::new(2.0_f32, theme::ACCENT_T0_TICK),
+            painter.circle_filled(
+                Pos2::new(t0_x, track_rect.bottom() + 5.0),
+                3.0,
+                theme::ACCENT_T0_MARKER,
             );
         }
 
-        painter.line_segment(
-            [
-                Pos2::new(playhead_x, rect.top() + 1.0),
-                Pos2::new(playhead_x, rect.bottom() - 1.0),
-            ],
+        if response.dragged() {
+            painter.line_segment(
+                [
+                    Pos2::new(playhead_x, rect.top() + 1.0),
+                    Pos2::new(playhead_x, rect.bottom() - 1.0),
+                ],
+                Stroke::new(1.0_f32, theme::BORDER_FOCUS),
+            );
+        }
+
+        let knob_radius = if hovered_or_dragged { 7.0 } else { 6.0 };
+        let knob_center = Pos2::new(playhead_x, rect.center().y);
+        painter.circle(
+            knob_center,
+            knob_radius,
+            theme::TEXT_PRIMARY,
             Stroke::new(2.0_f32, theme::ACCENT_PRIMARY),
         );
 
@@ -1386,36 +1381,67 @@ impl MivioUi {
         ui.horizontal_centered(|ui| {
             if !compact
                 && ui
-                    .button("|<")
+                    .add(ghost_button("|<"))
                     .on_hover_text("First frame (Home)")
                     .clicked()
             {
                 jump_target = Some(0);
             }
-            if !compact && ui.button("-10").on_hover_text("Shift+Left").clicked() {
+            if !compact
+                && ui
+                    .add(ghost_button("-10"))
+                    .on_hover_text("Shift+Left")
+                    .clicked()
+            {
                 step_delta = Some(-10);
             }
-            if ui.button("-1").on_hover_text("Left / ,").clicked() {
+            if ui
+                .add(ghost_button("-1"))
+                .on_hover_text("Left / ,")
+                .clicked()
+            {
                 step_delta = Some(-1);
             }
             let play_label = if is_playing { "Pause" } else { "Play" };
-            if ui.button(play_label).on_hover_text("Space").clicked() {
+            let play_btn = egui::Button::new(
+                RichText::new(play_label)
+                    .strong()
+                    .color(theme::TEXT_ON_ACCENT),
+            )
+            .fill(theme::ACCENT_PRIMARY)
+            .stroke(Stroke::NONE)
+            .rounding(Rounding::same(theme::RADIUS_PILL));
+            if ui.add(play_btn).on_hover_text("Space").clicked() {
                 toggle_play = true;
             }
-            if ui.button("+1").on_hover_text("Right / .").clicked() {
+            if ui
+                .add(ghost_button("+1"))
+                .on_hover_text("Right / .")
+                .clicked()
+            {
                 step_delta = Some(1);
             }
-            if !compact && ui.button("+10").on_hover_text("Shift+Right").clicked() {
+            if !compact
+                && ui
+                    .add(ghost_button("+10"))
+                    .on_hover_text("Shift+Right")
+                    .clicked()
+            {
                 step_delta = Some(10);
             }
-            if !compact && ui.button(">|").on_hover_text("Last frame (End)").clicked() {
+            if !compact
+                && ui
+                    .add(ghost_button(">|"))
+                    .on_hover_text("Last frame (End)")
+                    .clicked()
+            {
                 jump_target = Some(total.saturating_sub(1));
             }
 
-            ui.separator();
+            ui.add_space(6.0);
 
             if ui
-                .button("Set T0")
+                .add(ghost_button("Set T0"))
                 .on_hover_text("Mark reference (T)")
                 .clicked()
             {
@@ -1423,7 +1449,7 @@ impl MivioUi {
             }
             if !compact
                 && ui
-                    .add_enabled(has_t0, egui::Button::new("Jump T0"))
+                    .add_enabled(has_t0, ghost_button("Jump T0"))
                     .on_hover_text("Jump to T0 (Ctrl+T)")
                     .clicked()
             {
@@ -1431,7 +1457,7 @@ impl MivioUi {
             }
             if !compact
                 && ui
-                    .add_enabled(has_t0, egui::Button::new("Clear T0"))
+                    .add_enabled(has_t0, ghost_button("Clear T0"))
                     .on_hover_text("Shift+T")
                     .clicked()
             {
@@ -1489,25 +1515,30 @@ impl MivioUi {
         actions: &mut Vec<WorkerAction>,
     ) {
         let screen = ctx.screen_rect();
+        let dock_total_h = theme::TIMELINE_HEIGHT
+            + theme::TRANSPORT_HEIGHT
+            + 16.0
+            + theme::DOCK_OUTER_MARGIN * 2.0;
         egui::Area::new(egui::Id::new("mivio_detail_overlay"))
             .order(Order::Foreground)
             .fixed_pos(Pos2::new(
-                (screen.right() - theme::DETAIL_PANEL_WIDTH).max(0.0),
-                theme::TOP_BAR_HEIGHT,
+                (screen.right() - theme::DETAIL_PANEL_WIDTH - theme::DETAIL_CARD_MARGIN).max(8.0),
+                theme::TOP_BAR_HEIGHT + theme::DETAIL_CARD_MARGIN,
             ))
             .show(ctx, |ui| {
                 Frame::none()
                     .fill(theme::BG_PANEL)
+                    .rounding(Rounding::same(theme::RADIUS_CARD))
                     .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
-                    .inner_margin(Margin::same(12.0))
+                    .shadow(theme::floating_shadow())
+                    .inner_margin(Margin::same(14.0))
                     .show(ui, |ui| {
-                        ui.set_width(theme::DETAIL_PANEL_WIDTH - 24.0);
+                        ui.set_width(theme::DETAIL_PANEL_WIDTH - 28.0);
                         ui.set_max_height(
                             (screen.height()
                                 - theme::TOP_BAR_HEIGHT
-                                - theme::TIMELINE_HEIGHT
-                                - theme::TRANSPORT_HEIGHT
-                                - 16.0)
+                                - dock_total_h
+                                - theme::DETAIL_CARD_MARGIN * 2.0)
                                 .max(120.0),
                         );
                         self.render_detail_contents(ui, clipboard, dialog, actions);
@@ -1535,7 +1566,7 @@ impl MivioUi {
             };
 
             ui.label(
-                RichText::new("MEASUREMENT")
+                RichText::new("Frame & Timing")
                     .small()
                     .strong()
                     .color(theme::TEXT_MUTED),
@@ -1548,7 +1579,7 @@ impl MivioUi {
                 ui.label(RichText::new(&hud.timecode).monospace());
                 ui.label(
                     RichText::new(format!(
-                        "{} | {} | {}",
+                        "{} · {} · {}",
                         hud.t0_label, hud.delta_frames_label, hud.delta_time_label
                     ))
                     .monospace()
@@ -1573,7 +1604,7 @@ impl MivioUi {
                 }
             }
 
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Copy TSV").on_hover_text("Ctrl+C").clicked() {
                     do_copy_tsv = true;
@@ -1586,9 +1617,9 @@ impl MivioUi {
                 }
             });
 
-            ui.add_space(12.0);
+            ui.add_space(14.0);
             ui.label(
-                RichText::new("STREAM")
+                RichText::new("Stream")
                     .small()
                     .strong()
                     .color(theme::TEXT_MUTED),
@@ -1625,9 +1656,9 @@ impl MivioUi {
                 .small(),
             );
 
-            ui.add_space(12.0);
+            ui.add_space(14.0);
             ui.label(
-                RichText::new("FRAME CACHE")
+                RichText::new("Frame Cache")
                     .small()
                     .strong()
                     .color(theme::TEXT_MUTED),
@@ -1644,9 +1675,9 @@ impl MivioUi {
                 .small(),
             );
 
-            ui.add_space(12.0);
+            ui.add_space(14.0);
             ui.label(
-                RichText::new("EXPORT")
+                RichText::new("Export")
                     .small()
                     .strong()
                     .color(theme::TEXT_MUTED),
@@ -1718,11 +1749,18 @@ impl MivioUi {
                 if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                     submit = true;
                 }
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Jump").clicked() {
+                    let jump_btn = egui::Button::new(
+                        RichText::new("Jump").strong().color(theme::TEXT_ON_ACCENT),
+                    )
+                    .fill(theme::ACCENT_PRIMARY)
+                    .stroke(Stroke::NONE)
+                    .rounding(Rounding::same(theme::RADIUS_CONTROL));
+                    if ui.add(jump_btn).clicked() {
                         submit = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.add(ghost_button("Cancel")).clicked() {
                         close = true;
                     }
                 });
@@ -1741,6 +1779,42 @@ impl MivioUi {
             self.jump_modal_open = false;
         }
     }
+}
+
+fn ghost_button(label: &str) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(label).color(theme::TEXT_PRIMARY))
+        .fill(Color32::TRANSPARENT)
+        .stroke(Stroke::NONE)
+        .rounding(Rounding::same(theme::RADIUS_CONTROL))
+}
+
+fn ghost_button_rich(text: RichText) -> egui::Button<'static> {
+    egui::Button::new(text)
+        .fill(Color32::TRANSPARENT)
+        .stroke(Stroke::NONE)
+        .rounding(Rounding::same(theme::RADIUS_CONTROL))
+}
+
+fn toggle_button(label: &str, active: bool) -> egui::Button<'_> {
+    let (fill, text_color) = if active {
+        (theme::ACCENT_TINT, theme::ACCENT_PRIMARY)
+    } else {
+        (Color32::TRANSPARENT, theme::TEXT_SECONDARY)
+    };
+    egui::Button::new(RichText::new(label).color(text_color))
+        .fill(fill)
+        .stroke(Stroke::NONE)
+        .rounding(Rounding::same(theme::RADIUS_CONTROL))
+}
+
+fn render_meta_pill(ui: &mut egui::Ui, text: &str, color: Color32) {
+    Frame::none()
+        .fill(theme::BG_CONTROL)
+        .rounding(Rounding::same(theme::RADIUS_CONTROL))
+        .inner_margin(Margin::symmetric(8.0, 2.0))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).small().color(color));
+        });
 }
 
 fn frame_to_color_image(frame: &DecodedFrame) -> ColorImage {

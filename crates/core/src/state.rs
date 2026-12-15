@@ -7,7 +7,7 @@ use crate::index::FrameIndexTable;
 use crate::ports::{DecodeError, VideoMetadata};
 
 pub const MIN_SPLASH_MS: u64 = 350;
-pub const TRANSITION_MS: u64 = 140;
+pub const TRANSITION_MS: u64 = 160;
 pub const REPEAT_INTERVAL_MS: u64 = 33;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,9 +20,9 @@ pub enum LoadPhase {
 impl LoadPhase {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::OpeningContainer => "Opening container...",
-            Self::ScanningPackets => "Scanning FrameIndexTable...",
-            Self::DecodingFrame0 => "Decoding frame #0...",
+            Self::OpeningContainer => "Opening video...",
+            Self::ScanningPackets => "Preparing timeline...",
+            Self::DecodingFrame0 => "Loading first frame...",
         }
     }
 }

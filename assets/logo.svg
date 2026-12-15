@@ -1,15 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 64" width="240" height="64" role="img" aria-label="mivio logo">
-  <rect width="240" height="64" rx="8" fill="#0D0E10"/>
-  <rect x="0.5" y="0.5" width="239" height="63" rx="7.5" fill="none" stroke="#2A2E37"/>
-  <g stroke="#E8EAEE" stroke-width="2" fill="none" stroke-linecap="square">
-    <path d="M18 22 V16 H24"/>
-    <path d="M46 16 H52 V22"/>
-    <path d="M18 42 V48 H24"/>
-    <path d="M46 48 H52 V42"/>
-  </g>
-  <line x1="24" y1="32" x2="46" y2="32" stroke="#2A2E37" stroke-width="1.5"/>
-  <line x1="35" y1="22" x2="35" y2="42" stroke="#D4F238" stroke-width="2"/>
-  <rect x="33" y="20" width="4" height="4" fill="#D4F238"/>
-  <text x="68" y="40" fill="#E8EAEE" font-family="ui-monospace, SFMono-Regular, Cascadia Mono, Consolas, monospace" font-size="26" font-weight="600" letter-spacing="3">mivio</text>
-  <rect x="166" y="34" width="6" height="6" fill="#D4F238"/>
+  <rect width="240" height="64" rx="14" fill="#1A1C22"/>
+  <rect x="0.5" y="0.5" width="239" height="63" rx="13.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.08"/>
+  <rect x="20" y="16" width="32" height="32" rx="10" fill="#34D399"/>
+  <path d="M33 25.5 C33 24.4 34.2 23.8 35.1 24.4 L43.4 30.9 C44.2 31.5 44.2 32.5 43.4 33.1 L35.1 39.6 C34.2 40.2 33 39.6 33 38.5 Z" fill="#0E1114"/>
+  <text x="68" y="40" fill="#F1F3F5" font-family="Segoe UI, system-ui, -apple-system, BlinkMacSystemFont, sans-serif" font-size="26" font-weight="600" letter-spacing="1">mivio</text>
+  <circle cx="152" cy="36" r="4" fill="#34D399"/>
 </svg>
