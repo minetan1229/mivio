@@ -1,0 +1,18 @@
+THIRD-PARTY RUST CRATE LICENSES FOR mivio
+=========================================
+
+This file lists all third-party Rust crates compiled into `mivio.exe` along with
+their copyright notices and full license texts.
+
+{{#each licenses}}
+================================================================================
+License: {{name}} ({{id}})
+Used by:
+{{#each used_by}}
+  - {{crate.name}} {{crate.version}}{{#if crate.repository}} ({{crate.repository}}){{/if}}
+{{/each}}
+================================================================================
+
+{{{text}}}
+
+{{/each}}
