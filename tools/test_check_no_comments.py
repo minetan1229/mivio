@@ -3,7 +3,7 @@ from __future__ import annotations
 import pathlib
 import unittest
 
-from check_no_comments import scan_python_source, scan_rust_source
+from check_no_comments import scan_c_source, scan_python_source, scan_rust_source
 
 
 class TestNoCommentsChecker(unittest.TestCase):
@@ -42,6 +42,23 @@ class TestNoCommentsChecker(unittest.TestCase):
         dirty = 'x = 1 # bad\n'
         violations = scan_python_source(dirty, pathlib.Path("b.py"))
         self.assertEqual([v.line for v in violations], [1])
+
+    def test_c_detects_line_and_block_comments_and_ignores_strings(self) -> None:
+        clean = (
+            'const char *url = "https://example.com/*ok*/";\n'
+            "char slash = '/';\n"
+            "int x = 10 / 2;\n"
+        )
+        self.assertEqual(scan_c_source(clean, pathlib.Path("clean.c")), [])
+        dirty = (
+            "int a = 1; /* block /* non-nesting */ int b = 2; // line\n"
+            "int c = 3;\n"
+        )
+        violations = scan_c_source(dirty, pathlib.Path("dirty.c"))
+        self.assertEqual(
+            [(v.line, v.kind) for v in violations],
+            [(1, "c_block_comment"), (1, "c_line_comment")],
+        )
 
 
 if __name__ == "__main__":

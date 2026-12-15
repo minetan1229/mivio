@@ -14,7 +14,7 @@ class GuardViolation:
     detail: str
 
 
-COLOR32_PATTERN = re.compile(r"\bColor32::from_(rgb|rgba|hex|gray|black_alpha|white_alpha)\b")
+COLOR32_PATTERN = re.compile(r"\bColor32::from_[a-z0-9_]+\b")
 SLEEP_PATTERN = re.compile(r"\b(?:std::)?thread::sleep\b")
 FLOAT_TYPE_PATTERN = re.compile(r"\b(?:f32|f64)\b")
 
@@ -29,7 +29,11 @@ def check_file(path: pathlib.Path, rel: pathlib.Path) -> list[GuardViolation]:
         rel_posix.startswith("crates/app/src/")
         and rel_posix != "crates/app/src/adapters.rs"
     )
-    is_core_time = rel_posix in ("crates/core/src/time.rs", "crates/core/src/index.rs")
+    is_core_time = rel_posix in (
+        "crates/core/src/time.rs",
+        "crates/core/src/index.rs",
+        "crates/core/src/format.rs",
+    )
 
     for idx, text in enumerate(lines, start=1):
         if is_app_non_theme and COLOR32_PATTERN.search(text):
@@ -42,7 +46,12 @@ def check_file(path: pathlib.Path, rel: pathlib.Path) -> list[GuardViolation]:
             )
         if is_core_time and FLOAT_TYPE_PATTERN.search(text):
             violations.append(
-                GuardViolation(rel, idx, "no_float_time", "Floating-point type forbidden in core time/index")
+                GuardViolation(
+                    rel,
+                    idx,
+                    "no_float_time",
+                    "Floating-point type forbidden in core time/index/format",
+                )
             )
 
     return violations

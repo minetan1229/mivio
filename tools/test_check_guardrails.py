@@ -37,6 +37,18 @@ class TestGuardrails(unittest.TestCase):
             rules = sorted(v.rule for v in check_repository(root))
             self.assertEqual(rules, ["no_float_time", "no_ui_sleep"])
 
+    def test_flags_unmultiplied_color_and_float_in_core_format(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ui = root / "crates/app/src/ui.rs"
+            ui.parent.mkdir(parents=True)
+            ui.write_text("let c = Color32::from_rgba_unmultiplied(1, 2, 3, 4);\n", encoding="utf-8")
+            fmt = root / "crates/core/src/format.rs"
+            fmt.parent.mkdir(parents=True)
+            fmt.write_text("pub fn bad(v: f32) -> f32 { v }\n", encoding="utf-8")
+            rules = sorted(v.rule for v in check_repository(root))
+            self.assertEqual(rules, ["no_float_time", "theme_token_only"])
+
 
 if __name__ == "__main__":
     unittest.main()

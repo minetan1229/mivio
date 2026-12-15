@@ -96,6 +96,57 @@ def scan_rust_source(source: str, path: pathlib.Path) -> list[Violation]:
     return violations
 
 
+def scan_c_source(source: str, path: pathlib.Path) -> list[Violation]:
+    violations: list[Violation] = []
+    n = len(source)
+    i = 0
+    line = 1
+    col = 1
+
+    def advance(steps: int = 1) -> None:
+        nonlocal i, line, col
+        for _ in range(steps):
+            if source[i] == "\n":
+                line += 1
+                col = 1
+            else:
+                col += 1
+            i += 1
+
+    while i < n:
+        ch = source[i]
+
+        if ch == "/" and i + 1 < n and source[i + 1] == "/":
+            violations.append(Violation(path, line, col, "c_line_comment"))
+            while i < n and source[i] != "\n":
+                advance()
+            continue
+
+        if ch == "/" and i + 1 < n and source[i + 1] == "*":
+            violations.append(Violation(path, line, col, "c_block_comment"))
+            advance(2)
+            while i < n:
+                if source[i] == "*" and i + 1 < n and source[i + 1] == "/":
+                    advance(2)
+                    break
+                advance()
+            continue
+
+        if ch == '"':
+            advance()
+            _skip_quoted_string(source, advance, lambda: i < n, lambda: source[i])
+            continue
+
+        if ch == "'":
+            advance()
+            _skip_char_literal(source, advance, lambda: i < n, lambda: source[i])
+            continue
+
+        advance()
+
+    return violations
+
+
 def _match_rust_raw_string_prefix(source: str, idx: int) -> tuple[int, int] | None:
     n = len(source)
     pos = idx
@@ -173,7 +224,7 @@ def collect_target_files(root: pathlib.Path) -> list[pathlib.Path]:
         target_dir = root / folder
         if not target_dir.exists():
             continue
-        for ext in ("*.rs", "*.py"):
+        for ext in ("*.rs", "*.py", "*.c", "*.h"):
             files.extend(sorted(target_dir.rglob(ext)))
     return files
 
@@ -186,6 +237,8 @@ def check_repository(root: pathlib.Path) -> list[Violation]:
             violations.extend(scan_rust_source(text, file_path))
         elif file_path.suffix == ".py":
             violations.extend(scan_python_source(text, file_path))
+        elif file_path.suffix in (".c", ".h"):
+            violations.extend(scan_c_source(text, file_path))
     return violations
 
 
