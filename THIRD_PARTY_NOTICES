@@ -1,0 +1,35 @@
+THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
+============================================
+
+`mivio` itself is licensed under the MIT License (see LICENSE).
+Prebuilt portable distributions and source builds of `mivio` dynamically link
+or compile against the following third-party software components:
+
+-------------------------------------------------------------------------------
+1. FFmpeg (libavformat, libavcodec, libavutil, libswscale)
+-------------------------------------------------------------------------------
+- Website: https://ffmpeg.org/
+- License: GNU Lesser General Public License (LGPL) version 2.1 or later
+  (https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html)
+- Distribution: Prebuilt Windows portable archives bundle LGPL-configured
+  shared libraries (avformat-*.dll, avcodec-*.dll, avutil-*.dll, swscale-*.dll)
+  dynamically linked by `mivio.exe`.
+- Source & Relinking: Corresponding FFmpeg source code and build scripts are
+  available from the upstream FFmpeg project (https://ffmpeg.org/download.html)
+  and BtbN FFmpeg-Builds (https://github.com/BtbN/FFmpeg-Builds). Users may
+  replace the bundled FFmpeg DLLs with ABI-compatible LGPL builds.
+
+-------------------------------------------------------------------------------
+2. Rust Crate Dependencies
+-------------------------------------------------------------------------------
+The Rust workspace depends on open-source crates governed by their respective
+permissive licenses (MIT / Apache-2.0 / BSD / Zlib):
+
+- eframe / egui (MIT OR Apache-2.0) — https://github.com/emilk/egui
+- arboard (MIT OR Apache-2.0) — https://github.com/1Password/arboard
+- rfd (MIT) — https://github.com/PolyMeilex/rfd
+- png (MIT OR Apache-2.0) — https://github.com/image-rs/image-png
+- serde (MIT OR Apache-2.0) — https://github.com/serde-rs/serde
+- cc (MIT OR Apache-2.0) — https://github.com/rust-lang/cc-rs
+- pkg-config (MIT OR Apache-2.0) — https://github.com/rust-lang/pkg-config
+- tempfile (MIT OR Apache-2.0, dev-dependency) — https://github.com/Stebalien/tempfile

@@ -16,7 +16,10 @@ mivio/
 ├── assets/
 │   └── logo.svg          # Unified geometric mark (README, icon, boot motif)
 ├── tools/
-│   └── check_no_comments.py
+│   ├── check_no_comments.py
+│   ├── check_guardrails.py
+│   └── verify.py
+├── THIRD_PARTY_NOTICES
 └── .github/workflows/ci.yml
 ```
 
@@ -84,13 +87,13 @@ Given adjacent PTS deltas `d_i = pts[i] - pts[i-1]` for `i = 1..N-1`:
 | First / Last frame | `Home` / `End` | — |
 | Jump to frame | `Ctrl+G` | `G` |
 | Play / Pause | `Space` | — |
-| Set / Clear / Jump `T0` | `T` / `Shift+T` / `Ctrl+T` | — |
+| Set / Clear / Jump `T0` | `T` / `Shift+T` / `Ctrl+T` (`J`) | — |
 | Zoom In / Out | `+` (`=`) / `-` | Mouse wheel (cursor-centered) |
 | Pan | — | Left / Middle drag |
-| Fit / 100% Physical | `F` (`Ctrl+0`) / `1` (`Ctrl+1`) | — |
+| Fit / 100% Physical | `F` (`0` / `Ctrl+0`) / `1` (`Ctrl+1`) | — |
 | Save PNG (`<stem>_f<idx:06>.png`) | `Ctrl+S` | — |
 | Copy Image / TSV / CSV | `Ctrl+Shift+C` / `Ctrl+C` / `Ctrl+Alt+C` | — |
-| Toggle HUD / Detail Panel | `H` / `D` (`Tab`) | — |
+| Toggle HUD / Detail Panel | `H` / `D` (`I` / `Tab`) | — |
 | Open File / Cancel | `Ctrl+O` (D&D) / `Esc` | — |
 
 ### 5.3 TSV / CSV Measurement Row (Fixed 11 Columns, No Header, `\n` Terminated)

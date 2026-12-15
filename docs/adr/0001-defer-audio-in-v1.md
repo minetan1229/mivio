@@ -14,7 +14,7 @@ v1 decodes and displays only the primary video stream. Audio tracks present in i
 ## Consequences
 
 - v1 contains zero audio stub traits (`NoopAudioSink`) or unused audio types (YAGNI).
-- Because `PlaybackClock` depends only on the `ClockSource` port and uses integer `Rational` timestamps, v2 can introduce an `AudioClock` implementation behind the same port without rewriting `FrameCache`, measurement formatting, or UI state transitions.
+- Because `AppState::advance_playback` depends only on the `ClockSource` port and uses integer `Rational` timestamps, v2 can introduce an `AudioClock` implementation behind the same port without rewriting `FrameCache`, measurement formatting, or UI state transitions.
 
 ## Revisit Trigger
 

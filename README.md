@@ -43,13 +43,13 @@ mivio.exe path\to\capture.mp4
 | First / Last frame | `Home` / `End` | — |
 | Jump to frame | `Ctrl+G` | `G` |
 | Play / Pause | `Space` | — |
-| Set / Clear / Jump `T0` | `T` / `Shift+T` / `Ctrl+T` | — |
-| Zoom In / Out | `+` (`=`) / `-` | Mouse wheel |
+| Set / Clear / Jump `T0` | `T` / `Shift+T` / `Ctrl+T` (`J`) | — |
+| Zoom In / Out | `+` (`=`) / `-` | Mouse wheel (cursor-centered) |
 | Pan | — | Left / Middle drag |
-| Fit / 100% Physical | `F` (`Ctrl+0`) / `1` (`Ctrl+1`) | — |
+| Fit / 100% Physical | `F` (`0` / `Ctrl+0`) / `1` (`Ctrl+1`) | — |
 | Save PNG | `Ctrl+S` | — |
 | Copy TSV / CSV / Image | `Ctrl+C` / `Ctrl+Alt+C` / `Ctrl+Shift+C` | — |
-| Toggle HUD / Detail Panel | `H` / `D` (`Tab`) | — |
+| Toggle HUD / Detail Panel | `H` / `D` (`I` / `Tab`) | — |
 | Open File / Cancel | `Ctrl+O` (D&D) / `Esc` | — |
 
 ## Documentation
@@ -62,15 +62,13 @@ mivio.exe path\to\capture.mp4
 
 ## Build from Source
 
-Requires Rust (stable), `pkg-config` / `clang`, and FFmpeg LGPL development libraries (`libavformat`, `libavcodec`, `libavutil`, `libswscale`).
+Requires Rust (stable), a C compiler, `pkg-config` (or `FFMPEG_DIR` on Windows), and FFmpeg LGPL development libraries (`libavformat`, `libavcodec`, `libavutil`, `libswscale`), plus `ffmpeg` on `PATH` for the synthetic oracle test suite.
 
 ```bash
-python3 tools/check_no_comments.py
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+python3 tools/verify.py
+cargo build --release -p mivio
 ```
 
 ## License
 
-`mivio` source code is licensed under the MIT License. Prebuilt Windows packages dynamically link FFmpeg libraries compiled under the LGPL v2.1+ license; see the bundled `THIRD_PARTY_NOTICES` for details.
+`mivio` source code is licensed under the MIT License. Prebuilt Windows packages dynamically link FFmpeg libraries compiled under the LGPL v2.1+ license; see [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES) for details.
