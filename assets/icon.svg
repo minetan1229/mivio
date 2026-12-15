@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="mivio icon">
+  <defs>
+    <clipPath id="tail-tip-clip">
+      <circle cx="35.5" cy="146.5" r="7.2"/>
+    </clipPath>
+  </defs>
+  <rect x="6" y="6" width="244" height="244" rx="56" fill="#0D0E10" stroke="#2A2E37" stroke-width="6"/>
+  <g id="cat-ears">
+    <path d="M 71 96 C 69 72 72 60 80 62 C 88 64 98 74 105 86 Z" fill="#2A2E37"/>
+    <path d="M 77 90 C 76 78 78 72 82 73 C 87 74 93 80 97 87 Z" fill="#FF6B8B"/>
+    <path d="M 185 96 C 187 72 184 60 176 62 C 168 64 158 74 151 86 Z" fill="#2A2E37"/>
+    <path d="M 179 90 C 180 78 178 72 174 73 C 169 74 163 80 159 87 Z" fill="#FF6B8B"/>
+  </g>
+  <g id="cat-tail">
+    <path d="M 72 182 C 47 184 39 170 46 155 C 51 144 43 137 36 146" fill="none" stroke="#2A2E37" stroke-width="11" stroke-linecap="round"/>
+    <path d="M 72 182 C 47 184 39 170 46 155 C 51 144 43 137 36 146" fill="none" stroke="#D4F238" stroke-width="11" stroke-linecap="round" clip-path="url(#tail-tip-clip)"/>
+  </g>
+  <g id="m-mark">
+    <path d="M 76 180 L 76 114 A 26 26 0 0 1 128 114 L 128 180 M 128 114 A 26 26 0 0 1 180 114 L 180 144" fill="none" stroke="#E8EAEE" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="180" cy="180" r="13" fill="#D4F238"/>
+  </g>
+</svg>
