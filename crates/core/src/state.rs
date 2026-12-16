@@ -92,7 +92,8 @@ pub struct VideoSession {
     pub target_frame: usize,
     pub t0_frame: Option<usize>,
     pub is_playing: bool,
-    pub last_play_tick_ms: Option<u64>,
+    pub play_anchor_wall_ms: Option<u64>,
+    pub play_anchor_pts: Option<i64>,
     pub in_flight: bool,
     pub pending_target: Option<usize>,
     pub last_repeat_ms: Option<u64>,
@@ -116,7 +117,8 @@ impl VideoSession {
             target_frame: 0,
             t0_frame: None,
             is_playing: false,
-            last_play_tick_ms: None,
+            play_anchor_wall_ms: None,
+            play_anchor_pts: None,
             in_flight: false,
             pending_target: None,
             last_repeat_ms: None,
@@ -219,6 +221,34 @@ impl AppState {
             AppPhase::LoadingVideo { .. } => false,
             AppPhase::Ready { session, .. } => session.is_playing,
             AppPhase::Idle | AppPhase::Error { .. } => false,
+        }
+    }
+
+    pub fn next_repaint_delay_ms(&self, now_ms: u64) -> Option<u64> {
+        match &self.phase {
+            AppPhase::Booting { .. } | AppPhase::Transitioning { .. } => Some(16),
+            AppPhase::Ready { session, .. } if session.is_playing => {
+                let next_idx = session.displayed_frame + 1;
+                if next_idx >= session.total_frames() {
+                    return Some(16);
+                }
+                let (Some(anchor_wall), Some(anchor_pts)) =
+                    (session.play_anchor_wall_ms, session.play_anchor_pts)
+                else {
+                    return Some(16);
+                };
+                let next_pts = session.index.entry(next_idx).map(|e| e.pts)?;
+                let delta_pts = next_pts.saturating_sub(anchor_pts);
+                let due_ms =
+                    crate::time::Rational::from_pts_delta(delta_pts, session.index.time_base())
+                        .and_then(|r| r.scale_round_half_away(1_000))
+                        .map(|ms| ms.max(0) as u64)
+                        .unwrap_or(16);
+                let elapsed = now_ms.saturating_sub(anchor_wall);
+                let rem = due_ms.saturating_sub(elapsed);
+                Some(rem.clamp(2, 16))
+            }
+            _ => None,
         }
     }
 
@@ -402,7 +432,8 @@ impl AppState {
                         session.in_flight = false;
                         session.target_frame = session.displayed_frame;
                         session.is_playing = false;
-                        session.last_play_tick_ms = None;
+                        session.play_anchor_wall_ms = None;
+                        session.play_anchor_pts = None;
                         session.pending_target = None;
                         self.status_notice = Some(error.to_string());
                     }
@@ -424,7 +455,8 @@ impl AppState {
                     session.in_flight = false;
                     session.target_frame = session.displayed_frame;
                     session.is_playing = false;
-                    session.last_play_tick_ms = None;
+                    session.play_anchor_wall_ms = None;
+                    session.play_anchor_pts = None;
                     session.pending_target = None;
                     self.status_notice =
                         Some(format!("Decode failed at frame #{target_index}: {error}"));
@@ -453,7 +485,8 @@ impl AppState {
                     } else {
                         session.target_frame = session.displayed_frame;
                         session.is_playing = false;
-                        session.last_play_tick_ms = None;
+                        session.play_anchor_wall_ms = None;
+                        session.play_anchor_pts = None;
                         self.status_notice =
                             Some(format!("Frame #{target_index} could not be decoded"));
                     }
@@ -566,7 +599,8 @@ impl AppState {
                 return None;
             };
             session.is_playing = false;
-            session.last_play_tick_ms = None;
+            session.play_anchor_wall_ms = None;
+            session.play_anchor_pts = None;
             let max_idx = session.total_frames().saturating_sub(1);
             let next = (session.target_frame as i64 + delta).clamp(0, max_idx as i64) as usize;
             session.target_frame = next;
@@ -610,7 +644,8 @@ impl AppState {
                 return None;
             };
             session.is_playing = false;
-            session.last_play_tick_ms = None;
+            session.play_anchor_wall_ms = None;
+            session.play_anchor_pts = None;
             let clamped = frame_index.min(session.total_frames().saturating_sub(1));
             session.target_frame = clamped;
             clamped
@@ -625,18 +660,22 @@ impl AppState {
             };
             if session.is_playing {
                 session.is_playing = false;
-                session.last_play_tick_ms = None;
+                session.play_anchor_wall_ms = None;
+                session.play_anchor_pts = None;
                 return None;
             }
             let max_idx = session.total_frames().saturating_sub(1);
             if session.displayed_frame >= max_idx && max_idx > 0 {
                 session.target_frame = 0;
                 session.is_playing = true;
-                session.last_play_tick_ms = Some(now_ms);
+                session.play_anchor_wall_ms = Some(now_ms);
+                session.play_anchor_pts = Some(session.index.first_pts());
                 true
             } else if max_idx > 0 {
                 session.is_playing = true;
-                session.last_play_tick_ms = Some(now_ms);
+                session.play_anchor_wall_ms = Some(now_ms);
+                session.play_anchor_pts =
+                    session.index.entry(session.displayed_frame).map(|e| e.pts);
                 false
             } else {
                 false
@@ -745,25 +784,51 @@ impl AppState {
             let max_idx = session.total_frames().saturating_sub(1);
             if session.displayed_frame >= max_idx {
                 session.is_playing = false;
-                session.last_play_tick_ms = None;
+                session.play_anchor_wall_ms = None;
+                session.play_anchor_pts = None;
                 return None;
             }
-            let next_idx = session.displayed_frame + 1;
-            let interval_ms = session
-                .index
-                .entry(next_idx)
-                .and_then(|e| e.pts_delta_prev)
-                .and_then(|d| crate::time::Rational::from_pts_delta(d, session.index.time_base()))
-                .and_then(|r| r.scale_round_half_away(1_000))
-                .map(|ms| ms.max(1) as u64)
-                .unwrap_or(33);
-            let last_ms = session.last_play_tick_ms.unwrap_or(now_ms);
-            if now_ms.saturating_sub(last_ms) < interval_ms {
+            let anchor_wall = match session.play_anchor_wall_ms {
+                Some(w) => w,
+                None => {
+                    session.play_anchor_wall_ms = Some(now_ms);
+                    now_ms
+                }
+            };
+            let anchor_pts = match session.play_anchor_pts {
+                Some(p) => p,
+                None => {
+                    let p = session
+                        .index
+                        .entry(session.displayed_frame)
+                        .map(|e| e.pts)
+                        .unwrap_or_else(|| session.index.first_pts());
+                    session.play_anchor_pts = Some(p);
+                    p
+                }
+            };
+            let elapsed_ms = i128::from(now_ms.saturating_sub(anchor_wall));
+            let tb = session.index.time_base();
+            let mut due_idx = session.displayed_frame;
+            for idx in (session.displayed_frame + 1)..=max_idx {
+                let Some(entry) = session.index.entry(idx) else {
+                    break;
+                };
+                let delta_pts = entry.pts.saturating_sub(anchor_pts);
+                let frame_due_ms = crate::time::Rational::from_pts_delta(delta_pts, tb)
+                    .and_then(|r| r.scale_round_half_away(1_000))
+                    .unwrap_or(0);
+                if frame_due_ms <= elapsed_ms {
+                    due_idx = idx;
+                } else {
+                    break;
+                }
+            }
+            if due_idx == session.displayed_frame {
                 return None;
             }
-            session.last_play_tick_ms = Some(now_ms);
-            session.target_frame = next_idx;
-            next_idx
+            session.target_frame = due_idx;
+            due_idx
         };
         self.request_frame_internal(next_target)
     }
@@ -1069,6 +1134,69 @@ mod tests {
             assert!(!session.in_flight);
             assert_eq!(session.target_frame, session.displayed_frame);
             assert!(!session.is_playing);
+        } else {
+            panic!("expected Ready");
+        }
+    }
+
+    #[test]
+    fn playback_60fps_anchor_sync_avoids_half_speed_drift() {
+        let tb = Rational::new(1, 60000).unwrap();
+        let packets: Vec<RawPacketMeta> = (0..70)
+            .map(|i| RawPacketMeta {
+                pts: Some(i * 1000),
+                dts: Some(i * 1000),
+                duration: Some(1000),
+                is_keyframe: i % 10 == 0,
+                pkt_pos: Some(0),
+                pkt_size: 256,
+            })
+            .collect();
+        let index = FrameIndexTable::from_packets(tb, &packets).unwrap();
+        let mut state = AppState::with_cache_budget(0, Some(PathBuf::from("60fps.mp4")), 65536);
+        let _ = state.handle_bg_event(BgEvent::ConfigLoaded, 10);
+        let _ = state.handle_bg_event(BgEvent::FfmpegInitOk, 20);
+        let gen_id = state.active_generation_id;
+        let _ = state.handle_bg_event(
+            BgEvent::LoadComplete {
+                generation_id: gen_id,
+                metadata: Box::new(sample_meta()),
+                index: Box::new(index),
+                frame0: frame(0, 64),
+            },
+            30,
+        );
+        let _ = state.tick(MIN_SPLASH_MS);
+        let _ = state.tick(MIN_SPLASH_MS + TRANSITION_MS);
+        let start_ms = 1000;
+        let _ = state.toggle_play(start_ms);
+        for tick_i in 1..=63u64 {
+            let now = start_ms + tick_i * 16;
+            let actions = state.tick(now);
+            for act in actions {
+                if let WorkerAction::DecodeTarget {
+                    generation_id,
+                    target_index,
+                    ..
+                } = act
+                {
+                    let _ = state.handle_bg_event(
+                        BgEvent::FrameDecoded {
+                            generation_id,
+                            target_index,
+                            frames: vec![frame(target_index, 64)],
+                        },
+                        now,
+                    );
+                }
+            }
+        }
+        if let AppPhase::Ready { session, .. } = &state.phase {
+            assert!(
+                session.displayed_frame >= 58,
+                "expected ~60fps progress near frame 60, got {}",
+                session.displayed_frame
+            );
         } else {
             panic!("expected Ready");
         }
