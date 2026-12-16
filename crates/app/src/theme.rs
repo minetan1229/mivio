@@ -144,4 +144,75 @@ pub fn apply_theme(ctx: &egui::Context) {
     );
 
     ctx.set_style(style);
+    install_system_fonts(ctx);
+}
+pub fn install_system_fonts(ctx: &egui::Context) {
+    let candidates: &[(&str, &str)] = if cfg!(target_os = "windows") {
+        &[
+            ("cjk_yugothic_m", r"C:\Windows\Fonts\YuGothM.ttc"),
+            ("cjk_yugothic_r", r"C:\Windows\Fonts\YuGothR.ttc"),
+            ("cjk_meiryo", r"C:\Windows\Fonts\meiryo.ttc"),
+            ("cjk_msgothic", r"C:\Windows\Fonts\msgothic.ttc"),
+        ]
+    } else {
+        &[
+            (
+                "cjk_noto_jp",
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            ),
+            (
+                "cjk_noto_cjk",
+                "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            ),
+        ]
+    };
+
+    for &(name, path) in candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts
+                .font_data
+                .insert(name.to_string(), egui::FontData::from_owned(bytes));
+            if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
+                list.push(name.to_string());
+            }
+            if let Some(list) = fonts.families.get_mut(&FontFamily::Monospace) {
+                list.push(name.to_string());
+            }
+            ctx.set_fonts(fonts);
+            return;
+        }
+    }
+}
+
+pub fn app_icon_rgba() -> (u32, u32, Vec<u8>) {
+    let size = 32u32;
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    let bg = BG_PANEL.to_srgba_unmultiplied();
+    let accent = ACCENT_PRIMARY.to_srgba_unmultiplied();
+    let fg = TEXT_PRIMARY.to_srgba_unmultiplied();
+    for y in 0..size {
+        for x in 0..size {
+            let off = ((y * size + x) * 4) as usize;
+            let dx = x as f32 - 15.5;
+            let dy = y as f32 - 15.5;
+            let corner_x = (dx.abs() - 9.5).max(0.0);
+            let corner_y = (dy.abs() - 9.5).max(0.0);
+            if corner_x * corner_x + corner_y * corner_y <= 36.0 {
+                rgba[off..off + 4].copy_from_slice(&bg);
+            }
+            let dot_dx = x as f32 - 22.0;
+            let dot_dy = y as f32 - 21.0;
+            if dot_dx * dot_dx + dot_dy * dot_dy <= 14.0 {
+                rgba[off..off + 4].copy_from_slice(&accent);
+            }
+            let in_m_left = (7..=9).contains(&x) && (10..=22).contains(&y);
+            let in_m_mid = (13..=15).contains(&x) && (12..=22).contains(&y);
+            let in_m_top = (7..=15).contains(&x) && (10..=12).contains(&y);
+            if in_m_left || in_m_mid || in_m_top {
+                rgba[off..off + 4].copy_from_slice(&fg);
+            }
+        }
+    }
+    (size, size, rgba)
 }

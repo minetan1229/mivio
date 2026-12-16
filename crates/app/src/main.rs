@@ -78,9 +78,15 @@ fn main() -> eframe::Result<()> {
         }
     }
     let cli_path = first_arg.map(PathBuf::from);
+    let (icon_w, icon_h, icon_rgba) = mivio_app::theme::app_icon_rgba();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("mivio")
+            .with_icon(egui::IconData {
+                rgba: icon_rgba,
+                width: icon_w,
+                height: icon_h,
+            })
             .with_inner_size([1280.0, 760.0])
             .with_min_inner_size([640.0, 420.0])
             .with_drag_and_drop(true),

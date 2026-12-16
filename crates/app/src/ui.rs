@@ -8,10 +8,11 @@ use egui::{
 };
 use mivio_core::cache::DecodedFrame;
 use mivio_core::format::{
-    build_hud_readout, format_header_tsv, format_measurement_csv, format_measurement_tsv,
+    build_hud_readout, format_header_csv, format_header_tsv, format_measurement_csv,
+    format_measurement_tsv,
 };
 use mivio_core::index::{AnomalyFlag, StreamRateKind};
-use mivio_core::ports::{ClipboardPort, FileDialogPort};
+use mivio_core::ports::{ClipboardPort, DecodeError, FileDialogPort};
 use mivio_core::state::{AppPhase, AppState, BgEvent, VideoSession, WorkerAction};
 
 use crate::adapters::{save_frame_png, PersistedPrefs};
@@ -55,6 +56,8 @@ pub struct MivioUi {
     uploaded_key: Option<(u64, usize, bool)>,
     theme_applied: bool,
     ime_allowed: Option<bool>,
+    last_notice_text: Option<String>,
+    notice_expires_ms: Option<u64>,
 }
 
 impl MivioUi {
@@ -73,6 +76,8 @@ impl MivioUi {
             uploaded_key: None,
             theme_applied: false,
             ime_allowed: None,
+            last_notice_text: None,
+            notice_expires_ms: None,
         }
     }
 
@@ -91,17 +96,23 @@ impl MivioUi {
 
         let mut actions = Vec::new();
         for evt in bg_events {
-            if let BgEvent::LoadComplete {
-                generation_id,
-                ref metadata,
-                ..
-            } = evt
-            {
-                if generation_id == self.state.active_generation_id {
+            match &evt {
+                BgEvent::LoadComplete {
+                    generation_id,
+                    metadata,
+                    ..
+                } if *generation_id == self.state.active_generation_id => {
                     self.prefs.record_opened_file(&metadata.path);
                     self.zoom_mode = ZoomMode::Fit;
                     self.pan_offset = Vec2::ZERO;
                 }
+                BgEvent::LoadFailed {
+                    generation_id,
+                    error: DecodeError::FileNotFound(missing),
+                } if *generation_id == self.state.active_generation_id => {
+                    self.prefs.remove_recent_file(Path::new(missing));
+                }
+                _ => {}
             }
             actions.extend(self.state.handle_bg_event(evt, now_ms));
         }
@@ -131,13 +142,33 @@ impl MivioUi {
             self.render_jump_modal(ctx, &mut actions);
         }
 
-        let desired_ime = self.jump_modal_open;
-        if self.ime_allowed != Some(desired_ime) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::IMEAllowed(desired_ime));
-            self.ime_allowed = Some(desired_ime);
+        if self.state.status_notice != self.last_notice_text {
+            self.last_notice_text = self.state.status_notice.clone();
+            self.notice_expires_ms = self
+                .state
+                .status_notice
+                .as_ref()
+                .map(|_| now_ms.saturating_add(4_000));
+        }
+        if let Some(exp) = self.notice_expires_ms {
+            if now_ms >= exp {
+                self.state.status_notice = None;
+                self.last_notice_text = None;
+                self.notice_expires_ms = None;
+            }
         }
 
-        if let Some(delay_ms) = self.state.next_repaint_delay_ms(now_ms) {
+        if self.ime_allowed != Some(false) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::IMEAllowed(false));
+            self.ime_allowed = Some(false);
+        }
+
+        let mut repaint_ms = self.state.next_repaint_delay_ms(now_ms);
+        if let Some(exp) = self.notice_expires_ms {
+            let rem = exp.saturating_sub(now_ms).max(16);
+            repaint_ms = Some(repaint_ms.map_or(rem, |cur| cur.min(rem)));
+        }
+        if let Some(delay_ms) = repaint_ms {
             ctx.request_repaint_after(Duration::from_millis(delay_ms));
         }
 
@@ -449,6 +480,18 @@ impl MivioUi {
         match clipboard.set_text(&header) {
             Ok(()) => {
                 self.state.status_notice = Some("Copied 11-column TSV header".to_string());
+            }
+            Err(err) => {
+                self.state.status_notice = Some(err);
+            }
+        }
+    }
+
+    fn copy_header_csv(&mut self, clipboard: &mut dyn ClipboardPort) {
+        let header = format_header_csv();
+        match clipboard.set_text(&header) {
+            Ok(()) => {
+                self.state.status_notice = Some("Copied 11-column CSV header".to_string());
             }
             Err(err) => {
                 self.state.status_notice = Some(err);
@@ -1067,6 +1110,16 @@ impl MivioUi {
             self.pan_offset = Vec2::ZERO;
         }
 
+        let safe_rect = full_rect.shrink(theme::VIEWPORT_SAFE_MARGIN);
+        let ppp = ui.ctx().pixels_per_point();
+        let frame_dims = match &self.state.phase {
+            AppPhase::Ready { session, .. } => session
+                .current_frame
+                .as_ref()
+                .map(|f| (f.width, f.height, session.metadata.display_aspect_ratio())),
+            _ => None,
+        };
+
         if (response.dragged_by(PointerButton::Primary)
             || response.dragged_by(PointerButton::Middle))
             && !matches!(self.zoom_mode, ZoomMode::Fit)
@@ -1083,24 +1136,27 @@ impl MivioUi {
                     1.0 / ZOOM_STEP_FACTOR
                 };
                 let old_scale = match self.zoom_mode {
-                    ZoomMode::Fit => 1.0,
+                    ZoomMode::Fit => frame_dims
+                        .map(|(w, h, dar)| compute_fit_scale(safe_rect.size(), w, h, dar, ppp))
+                        .unwrap_or(1.0),
                     ZoomMode::Scale(s) => s,
                 };
-                self.adjust_zoom(factor);
-                let new_scale = match self.zoom_mode {
-                    ZoomMode::Fit => 1.0,
-                    ZoomMode::Scale(s) => s,
-                };
+                let new_scale = (old_scale * factor).clamp(ZOOM_MIN, ZOOM_MAX);
+                self.zoom_mode = ZoomMode::Scale(new_scale);
                 if let Some(hover_pos) = response.hover_pos() {
-                    let safe_center = full_rect.shrink(theme::VIEWPORT_SAFE_MARGIN).center();
-                    let rel = hover_pos - safe_center - self.pan_offset;
+                    let rel = hover_pos - safe_rect.center() - self.pan_offset;
                     let ratio = new_scale / old_scale.max(0.01);
                     self.pan_offset -= rel * (ratio - 1.0);
                 }
             }
         }
 
-        let safe_rect = full_rect.shrink(theme::VIEWPORT_SAFE_MARGIN);
+        if let Some((fw, fh, dar)) = frame_dims {
+            let draw_size =
+                compute_video_draw_size(safe_rect.size(), fw, fh, dar, self.zoom_mode, ppp);
+            self.pan_offset = clamp_pan_offset(self.pan_offset, draw_size, safe_rect.size());
+        }
+
         let painter = ui.painter_at(full_rect);
         painter.rect_filled(full_rect, 0.0, theme::BG_CANVAS);
 
@@ -1117,7 +1173,7 @@ impl MivioUi {
                 frame.height,
                 session.metadata.display_aspect_ratio(),
                 self.zoom_mode,
-                ui.ctx().pixels_per_point(),
+                ppp,
             );
             let center = safe_rect.center() + self.pan_offset;
             let draw_rect = Rect::from_center_size(center, target_size);
@@ -1132,6 +1188,12 @@ impl MivioUi {
 
         if self.state.hud_visible {
             self.paint_minimal_hud(&painter, safe_rect, session);
+        }
+
+        if ui.ctx().screen_rect().width() < theme::COMPACT_WIDTH_THRESHOLD {
+            if let Some(notice) = &self.state.status_notice {
+                paint_compact_notice(&painter, safe_rect, notice);
+            }
         }
     }
 
@@ -1597,7 +1659,8 @@ impl MivioUi {
     ) {
         let mut do_copy_tsv = false;
         let mut do_copy_csv = false;
-        let mut do_copy_header = false;
+        let mut do_copy_header_tsv = false;
+        let mut do_copy_header_csv = false;
         let mut do_copy_img = false;
         let mut do_save_png = false;
         let mut do_open = false;
@@ -1654,8 +1717,11 @@ impl MivioUi {
                 if ui.button("Copy CSV").clicked() {
                     do_copy_csv = true;
                 }
-                if ui.button("Header").clicked() {
-                    do_copy_header = true;
+                if ui.button("TSV Header").clicked() {
+                    do_copy_header_tsv = true;
+                }
+                if ui.button("CSV Header").clicked() {
+                    do_copy_header_csv = true;
                 }
             });
 
@@ -1690,9 +1756,10 @@ impl MivioUi {
                 .unwrap_or_else(|| "--".to_string());
             ui.label(
                 RichText::new(format!(
-                    "Rate: {:?}  avg_fps: {}",
+                    "Rate: {}  avg_fps: {}  Drops: {}",
                     session.index.rate_kind(),
-                    fps_str
+                    fps_str,
+                    session.index.drop_count()
                 ))
                 .monospace()
                 .small(),
@@ -1748,8 +1815,11 @@ impl MivioUi {
         if do_copy_csv {
             self.copy_current_csv(clipboard);
         }
-        if do_copy_header {
+        if do_copy_header_tsv {
             self.copy_header_tsv(clipboard);
+        }
+        if do_copy_header_csv {
+            self.copy_header_csv(clipboard);
         }
         if do_copy_img {
             self.copy_current_image(clipboard);
@@ -1863,7 +1933,49 @@ fn frame_to_color_image(frame: &DecodedFrame) -> ColorImage {
     ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.rgba)
 }
 
-fn compute_video_draw_size(
+fn paint_compact_notice(painter: &Painter, safe_rect: Rect, notice: &str) {
+    let font = FontId::proportional(11.5);
+    let galley = painter.layout_no_wrap(notice.to_string(), font, theme::ACCENT_PRIMARY);
+    let pad = Vec2::new(10.0, 5.0);
+    let size = Vec2::new(
+        (galley.size().x + pad.x * 2.0).min(safe_rect.width().max(40.0)),
+        galley.size().y + pad.y * 2.0,
+    );
+    let rect = Rect::from_min_size(
+        Pos2::new(safe_rect.left() + 8.0, safe_rect.bottom() - size.y - 8.0),
+        size,
+    );
+    let rounding = Rounding::same(theme::RADIUS_CONTROL);
+    painter.rect_filled(rect, rounding, theme::HUD_BACKING);
+    painter.galley(rect.min + pad, galley, theme::ACCENT_PRIMARY);
+}
+
+pub fn compute_fit_scale(
+    avail: Vec2,
+    width: u32,
+    height: u32,
+    dar: (u64, u64),
+    pixels_per_point: f32,
+) -> f32 {
+    let fit_size =
+        compute_video_draw_size(avail, width, height, dar, ZoomMode::Fit, pixels_per_point);
+    let h = height.max(1) as f32;
+    let ppp = pixels_per_point.max(0.5);
+    ((fit_size.y * ppp) / h).clamp(ZOOM_MIN, ZOOM_MAX)
+}
+
+pub fn clamp_pan_offset(pan: Vec2, draw_size: Vec2, safe_size: Vec2) -> Vec2 {
+    let max_x = (draw_size.x * 0.5).max(0.0);
+    let max_y = (draw_size.y * 0.5).max(0.0);
+    let limit_x = (max_x + safe_size.x * 0.25).max(0.0);
+    let limit_y = (max_y + safe_size.y * 0.25).max(0.0);
+    Vec2::new(
+        pan.x.clamp(-limit_x, limit_x),
+        pan.y.clamp(-limit_y, limit_y),
+    )
+}
+
+pub fn compute_video_draw_size(
     avail: Vec2,
     width: u32,
     height: u32,
@@ -1873,9 +1985,13 @@ fn compute_video_draw_size(
 ) -> Vec2 {
     let w = width.max(1) as f32;
     let h = height.max(1) as f32;
+    let dar_ratio = if dar.0 > 0 && dar.1 > 0 {
+        (dar.0 as f32) / (dar.1 as f32)
+    } else {
+        w / h
+    };
     match zoom_mode {
         ZoomMode::Fit => {
-            let dar_ratio = (dar.0.max(1) as f32) / (dar.1.max(1) as f32);
             let avail_w = avail.x.max(1.0);
             let avail_h = avail.y.max(1.0);
             if avail_w / avail_h > dar_ratio {
@@ -1886,7 +2002,8 @@ fn compute_video_draw_size(
         }
         ZoomMode::Scale(s) => {
             let ppp = pixels_per_point.max(0.5);
-            Vec2::new(w * s / ppp, h * s / ppp)
+            let draw_h = h * s / ppp;
+            Vec2::new(draw_h * dar_ratio, draw_h)
         }
     }
 }

@@ -478,3 +478,29 @@ fn dropped_file_during_boot_opens_after_transition_and_esc_cancels_loading() {
     );
     assert!(matches!(h.ui.state.phase, AppPhase::Idle));
 }
+
+#[test]
+fn dar_preserved_at_scale_and_pan_is_clamped() {
+    let size = mivio_app::ui::compute_video_draw_size(
+        egui::vec2(1000.0, 600.0),
+        720,
+        480,
+        (16, 9),
+        ZoomMode::Scale(1.0),
+        1.0,
+    );
+    let ratio = size.x / size.y;
+    assert!((ratio - (16.0 / 9.0)).abs() < 0.01);
+
+    let fit_scale =
+        mivio_app::ui::compute_fit_scale(egui::vec2(640.0, 360.0), 3840, 2160, (16, 9), 1.0);
+    assert!(fit_scale < 0.5);
+
+    let clamped = mivio_app::ui::clamp_pan_offset(
+        egui::vec2(50_000.0, -50_000.0),
+        egui::vec2(400.0, 300.0),
+        egui::vec2(800.0, 600.0),
+    );
+    assert!(clamped.x <= 400.0);
+    assert!(clamped.y >= -300.0);
+}
