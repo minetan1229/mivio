@@ -56,6 +56,7 @@ type MivioFrameFn = extern "C" fn(i64, i32, u32, u32, u8, *const u8, usize, *mut
 
 extern "C" {
     fn mivio_ff_init();
+    fn mivio_ff_smoke_check(out_versions: *mut u32);
     fn mivio_ff_open(
         path: *const c_char,
         out_handle: *mut *mut MivioHandle,
@@ -84,9 +85,19 @@ extern "C" {
 }
 
 pub fn init_ffmpeg() {
-    unsafe {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| unsafe {
         mivio_ff_init();
+    });
+}
+
+pub fn smoke_check_ffmpeg() -> [u32; 4] {
+    init_ffmpeg();
+    let mut versions = [0u32; 4];
+    unsafe {
+        mivio_ff_smoke_check(versions.as_mut_ptr());
     }
+    versions
 }
 
 pub struct FfmpegDecoder {

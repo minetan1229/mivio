@@ -8,6 +8,7 @@ use mivio_app::adapters::{OsClipboard, OsFileDialog, PersistedPrefs, SystemClock
 use mivio_app::ui::MivioUi;
 use mivio_app::worker::WorkerHandle;
 use mivio_core::ports::ClockSource;
+use mivio_decoder_ffmpeg::smoke_check_ffmpeg;
 
 const PREFS_STORAGE_KEY: &str = "mivio_prefs_v1";
 
@@ -61,7 +62,22 @@ impl eframe::App for MivioApp {
 }
 
 fn main() -> eframe::Result<()> {
-    let cli_path = std::env::args_os().nth(1).map(PathBuf::from);
+    let first_arg = std::env::args_os().nth(1);
+    if let Some(arg) = first_arg.as_deref().and_then(|a| a.to_str()) {
+        if arg == "--version" || arg == "-V" {
+            println!("mivio {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        if arg == "--check-ffmpeg" {
+            let versions = smoke_check_ffmpeg();
+            println!(
+                "ok avformat={} avcodec={} avutil={} swscale={}",
+                versions[0], versions[1], versions[2], versions[3]
+            );
+            return Ok(());
+        }
+    }
+    let cli_path = first_arg.map(PathBuf::from);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("mivio")

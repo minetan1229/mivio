@@ -81,6 +81,16 @@ void mivio_ff_init(void) {
     av_log_set_level(AV_LOG_QUIET);
 }
 
+void mivio_ff_smoke_check(uint32_t out_versions[4]) {
+    av_log_set_level(AV_LOG_QUIET);
+    if (out_versions != NULL) {
+        out_versions[0] = avformat_version();
+        out_versions[1] = avcodec_version();
+        out_versions[2] = avutil_version();
+        out_versions[3] = swscale_version();
+    }
+}
+
 static int32_t normalize_quadrant_degrees(int32_t deg) {
     deg = ((deg % 360) + 360) % 360;
     if (deg >= 45 && deg < 135) {
