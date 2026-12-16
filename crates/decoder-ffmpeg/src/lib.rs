@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::VecDeque;
 pub mod rotate;
 
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -7,12 +8,16 @@ use std::io::ErrorKind as IoErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use mivio_core::cache::DecodedFrame;
+use mivio_core::cache::{DecodedFrame, DEFAULT_CACHE_BUDGET_BYTES};
 use mivio_core::index::{FrameIndexTable, PictureType, RawPacketMeta};
 use mivio_core::ports::{DecodeError, FrameDecoder, VideoMetadata};
 use mivio_core::time::Rational;
 
 use crate::rotate::rotate_rgba_upright;
+
+const SEEK_MODE_KEYFRAME: i32 = 0;
+const SEEK_MODE_FILE: i32 = 1;
+const SEEK_MODE_BYTE_START: i32 = 2;
 
 #[repr(C)]
 struct MivioHandle {
@@ -104,6 +109,7 @@ pub struct FfmpegDecoder {
     handle: *mut MivioHandle,
     metadata: VideoMetadata,
     time_base: Rational,
+    max_decode_buffer_bytes: usize,
 }
 
 unsafe impl Send for FfmpegDecoder {}
@@ -201,11 +207,16 @@ impl FfmpegDecoder {
             handle,
             metadata,
             time_base,
+            max_decode_buffer_bytes: DEFAULT_CACHE_BUDGET_BYTES,
         })
     }
 
     pub fn metadata(&self) -> &VideoMetadata {
         &self.metadata
+    }
+
+    pub fn set_max_decode_buffer_bytes(&mut self, bytes: usize) {
+        self.max_decode_buffer_bytes = bytes;
     }
 }
 
@@ -232,8 +243,27 @@ struct DecodeCollector<'a> {
     target_pts: i64,
     rotation_degrees: i32,
     next_cursor: usize,
-    collected: Vec<DecodedFrame>,
+    collected: VecDeque<DecodedFrame>,
+    collected_bytes: usize,
+    max_buffer_bytes: usize,
     reached_target: bool,
+}
+
+impl DecodeCollector<'_> {
+    fn push_bounded(&mut self, frame: DecodedFrame, is_target: bool) {
+        let frame_bytes = frame.byte_len();
+        if !is_target && frame_bytes > self.max_buffer_bytes {
+            return;
+        }
+        while self.collected_bytes.saturating_add(frame_bytes) > self.max_buffer_bytes {
+            let Some(oldest) = self.collected.pop_front() else {
+                break;
+            };
+            self.collected_bytes = self.collected_bytes.saturating_sub(oldest.byte_len());
+        }
+        self.collected_bytes = self.collected_bytes.saturating_add(frame_bytes);
+        self.collected.push_back(frame);
+    }
 }
 
 extern "C" fn frame_trampoline(
@@ -262,6 +292,7 @@ extern "C" fn frame_trampoline(
 
     if let Some(frame_idx) = matched_idx {
         collector.next_cursor = frame_idx + 1;
+        let is_target = frame_idx == collector.target_index;
         let (final_w, final_h, rgba) =
             rotate_rgba_upright(raw_slice, width, height, collector.rotation_degrees);
         let entry_pts = collector
@@ -269,15 +300,18 @@ extern "C" fn frame_trampoline(
             .entry(frame_idx)
             .map(|e| e.pts)
             .unwrap_or(pts);
-        collector.collected.push(DecodedFrame {
-            index: frame_idx,
-            pts: entry_pts,
-            width: final_w,
-            height: final_h,
-            picture_type: decode_pict_type(pict_type),
-            rgba,
-        });
-        if frame_idx == collector.target_index {
+        collector.push_bounded(
+            DecodedFrame {
+                index: frame_idx,
+                pts: entry_pts,
+                width: final_w,
+                height: final_h,
+                picture_type: decode_pict_type(pict_type),
+                rgba,
+            },
+            is_target,
+        );
+        if is_target {
             collector.reached_target = true;
             return 1;
         }
@@ -367,10 +401,16 @@ impl FrameDecoder for FfmpegDecoder {
             let seek_entry = index.entry(attempt_kf).ok_or_else(|| {
                 DecodeError::DecodeFailed("Keyframe index out of bounds".to_string())
             })?;
-            let seek_to_start = match attempt {
-                0 => i32::from(attempt_kf == 0),
-                1 => 1,
-                _ => 2,
+            let seek_mode = match attempt {
+                0 => {
+                    if attempt_kf == 0 {
+                        SEEK_MODE_FILE
+                    } else {
+                        SEEK_MODE_KEYFRAME
+                    }
+                }
+                1 => SEEK_MODE_FILE,
+                _ => SEEK_MODE_BYTE_START,
             };
 
             let mut collector = DecodeCollector {
@@ -379,7 +419,9 @@ impl FrameDecoder for FfmpegDecoder {
                 target_pts: target_entry.pts,
                 rotation_degrees: self.metadata.rotation_degrees,
                 next_cursor: 0,
-                collected: Vec::new(),
+                collected: VecDeque::new(),
+                collected_bytes: 0,
+                max_buffer_bytes: self.max_decode_buffer_bytes,
                 reached_target: false,
             };
 
@@ -388,7 +430,7 @@ impl FrameDecoder for FfmpegDecoder {
                 mivio_ff_decode_from_seek(
                     self.handle,
                     seek_entry.pts,
-                    seek_to_start,
+                    seek_mode,
                     cancel_trampoline,
                     cancel_ctx,
                     frame_trampoline,
@@ -405,12 +447,16 @@ impl FrameDecoder for FfmpegDecoder {
                 )));
             }
             if collector.reached_target {
-                return Ok(collector.collected);
+                return Ok(collector.collected.into_iter().collect());
             }
             if attempt == 2 && !collector.collected.is_empty() {
-                return Ok(collector.collected);
+                return Ok(collector.collected.into_iter().collect());
             }
-            attempt_kf = 0;
+            attempt_kf = if attempt == 0 && attempt_kf > 0 {
+                index.nearest_keyframe_at_or_before(attempt_kf.saturating_sub(1))
+            } else {
+                0
+            };
         }
 
         Err(DecodeError::DecodeFailed(format!(
@@ -428,7 +474,21 @@ fn find_matching_index(index: &FrameIndexTable, pts: i64, start_cursor: usize) -
     if pos < entries.len() && entries[pos].pts == pts {
         return Some(pos);
     }
-    None
+    let tol = index
+        .nominal_delta_ticks()
+        .filter(|&d| d > 0)
+        .map(|d| (d / 2).max(1))
+        .unwrap_or(1);
+    let mut best: Option<(usize, i128)> = None;
+    let lo = pos.saturating_sub(1).max(start_cursor);
+    let hi = (pos + 1).min(entries.len());
+    for (idx, entry) in entries.iter().enumerate().take(hi).skip(lo) {
+        let diff = (i128::from(entry.pts) - i128::from(pts)).abs();
+        if diff <= i128::from(tol) && best.is_none_or(|(_, b)| diff < b) {
+            best = Some((idx, diff));
+        }
+    }
+    best.map(|(idx, _)| idx)
 }
 
 fn decode_pict_type(code: u8) -> PictureType {
@@ -490,5 +550,70 @@ mod tests {
             strip_windows_verbatim_prefix("/tmp/a.mp4").as_ref(),
             "/tmp/a.mp4"
         );
+    }
+
+    #[test]
+    fn find_matching_index_handles_exact_and_near_pts_tolerance() {
+        let tb = Rational::new(1, 1000).unwrap();
+        let packets: Vec<RawPacketMeta> = [0, 33, 66, 100]
+            .iter()
+            .enumerate()
+            .map(|(i, &pts)| RawPacketMeta {
+                pts: Some(pts),
+                dts: Some(pts),
+                duration: Some(33),
+                is_keyframe: i == 0,
+                pkt_pos: Some(0),
+                pkt_size: 100,
+            })
+            .collect();
+        let table = FrameIndexTable::from_packets(tb, &packets).unwrap();
+        assert_eq!(find_matching_index(&table, 33, 0), Some(1));
+        assert_eq!(find_matching_index(&table, 35, 1), Some(1));
+        assert_eq!(find_matching_index(&table, 64, 2), Some(2));
+        assert_eq!(find_matching_index(&table, 250, 0), None);
+    }
+
+    #[test]
+    fn bounded_collector_evicts_old_intermediates_and_keeps_target() {
+        let tb = Rational::new(1, 1000).unwrap();
+        let packets: Vec<RawPacketMeta> = (0..5)
+            .map(|i| RawPacketMeta {
+                pts: Some(i * 33),
+                dts: Some(i * 33),
+                duration: Some(33),
+                is_keyframe: i == 0,
+                pkt_pos: Some(0),
+                pkt_size: 100,
+            })
+            .collect();
+        let table = FrameIndexTable::from_packets(tb, &packets).unwrap();
+        let mut collector = DecodeCollector {
+            index: &table,
+            target_index: 4,
+            target_pts: 132,
+            rotation_degrees: 0,
+            next_cursor: 0,
+            collected: VecDeque::new(),
+            collected_bytes: 0,
+            max_buffer_bytes: 128,
+            reached_target: false,
+        };
+        for i in 0..5 {
+            collector.push_bounded(
+                DecodedFrame {
+                    index: i,
+                    pts: i as i64 * 33,
+                    width: 4,
+                    height: 4,
+                    picture_type: PictureType::P,
+                    rgba: vec![i as u8; 64],
+                },
+                i == 4,
+            );
+        }
+        assert!(collector.collected_bytes <= 128);
+        let indices: Vec<usize> = collector.collected.iter().map(|f| f.index).collect();
+        assert_eq!(indices, vec![3, 4]);
     }
 }

@@ -391,6 +391,15 @@ static uint8_t map_pict_type(enum AVPictureType pt) {
     }
 }
 
+typedef enum {
+    MIVIO_SEEK_KEYFRAME = 0,
+    MIVIO_SEEK_FILE = 1,
+    MIVIO_SEEK_BYTE_START = 2
+} MivioSeekMode;
+
+static const int MIVIO_MAX_FRAME_DIM = 16384;
+static const size_t MIVIO_MAX_FRAME_PIXELS = (size_t)256 * 1024 * 1024;
+
 static int32_t emit_converted_frame(
     MivioHandle *h,
     AVFrame *frame,
@@ -402,6 +411,10 @@ static int32_t emit_converted_frame(
     int fmt = frame->format;
     if (w <= 0 || h_px <= 0) {
         return 0;
+    }
+    if (w > MIVIO_MAX_FRAME_DIM || h_px > MIVIO_MAX_FRAME_DIM ||
+        (size_t)w * (size_t)h_px > MIVIO_MAX_FRAME_PIXELS) {
+        return -11;
     }
     int cs = resolve_sws_colorspace(frame->colorspace, h_px);
     int src_range = frame->color_range == AVCOL_RANGE_JPEG ? 1 : 0;
@@ -448,6 +461,24 @@ static int32_t emit_converted_frame(
 
     size_t row_bytes = (size_t)w * 4;
     size_t total_bytes = row_bytes * (size_t)h_px;
+    int64_t best_pts = frame->best_effort_timestamp;
+    int32_t has_pts = best_pts != AV_NOPTS_VALUE ? 1 : 0;
+    int32_t cb_ret;
+    if ((size_t)dst_linesize[0] == row_bytes) {
+        cb_ret = frame_fn(
+            best_pts,
+            has_pts,
+            (uint32_t)w,
+            (uint32_t)h_px,
+            map_pict_type(frame->pict_type),
+            dst_data[0],
+            total_bytes,
+            user_data
+        );
+        av_freep(&dst_data[0]);
+        return cb_ret;
+    }
+
     uint8_t *packed = (uint8_t *)malloc(total_bytes);
     if (packed == NULL) {
         av_freep(&dst_data[0]);
@@ -458,9 +489,7 @@ static int32_t emit_converted_frame(
     }
     av_freep(&dst_data[0]);
 
-    int64_t best_pts = frame->best_effort_timestamp;
-    int32_t has_pts = best_pts != AV_NOPTS_VALUE ? 1 : 0;
-    int32_t cb_ret = frame_fn(
+    cb_ret = frame_fn(
         best_pts,
         has_pts,
         (uint32_t)w,
@@ -490,15 +519,20 @@ int32_t mivio_ff_decode_from_seek(
     h->cancel_ctx = cancel_ctx;
 
     int seek_ret;
-    if (seek_to_start == 2) {
+    if (seek_to_start == MIVIO_SEEK_BYTE_START) {
         seek_ret = av_seek_frame(h->fmt_ctx, -1, 0, AVSEEK_FLAG_BYTE);
-    } else if (seek_to_start == 1) {
+    } else if (seek_to_start == MIVIO_SEEK_FILE) {
         seek_ret = avformat_seek_file(h->fmt_ctx, h->video_stream_index, INT64_MIN, seek_pts, seek_pts, AVSEEK_FLAG_BACKWARD);
     } else {
         seek_ret = av_seek_frame(h->fmt_ctx, h->video_stream_index, seek_pts, AVSEEK_FLAG_BACKWARD);
     }
     if (seek_ret < 0) {
-        av_seek_frame(h->fmt_ctx, h->video_stream_index, seek_pts, AVSEEK_FLAG_BACKWARD);
+        seek_ret = av_seek_frame(h->fmt_ctx, h->video_stream_index, seek_pts, AVSEEK_FLAG_BACKWARD);
+        if (seek_ret < 0 && seek_to_start == MIVIO_SEEK_BYTE_START) {
+            h->cancel_fn = NULL;
+            h->cancel_ctx = NULL;
+            return -12;
+        }
     }
     avcodec_flush_buffers(h->codec_ctx);
 

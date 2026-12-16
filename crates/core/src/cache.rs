@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::index::PictureType;
@@ -30,11 +30,19 @@ impl DecodedFrame {
 }
 
 #[derive(Debug)]
+struct CacheNode {
+    frame: Arc<DecodedFrame>,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+
+#[derive(Debug)]
 pub struct FrameCache {
     budget_bytes: usize,
     used_bytes: usize,
-    entries: HashMap<usize, Arc<DecodedFrame>>,
-    lru_order: VecDeque<usize>,
+    entries: HashMap<usize, CacheNode>,
+    head: Option<usize>,
+    tail: Option<usize>,
 }
 
 impl FrameCache {
@@ -43,7 +51,8 @@ impl FrameCache {
             budget_bytes,
             used_bytes: 0,
             entries: HashMap::new(),
-            lru_order: VecDeque::new(),
+            head: None,
+            tail: None,
         }
     }
 
@@ -78,8 +87,8 @@ impl FrameCache {
     }
 
     pub fn get(&mut self, frame_index: usize) -> Option<Arc<DecodedFrame>> {
-        let frame = self.entries.get(&frame_index)?.clone();
-        self.touch(frame_index);
+        let frame = self.entries.get(&frame_index)?.frame.clone();
+        self.move_to_tail(frame_index);
         Some(frame)
     }
 
@@ -89,40 +98,97 @@ impl FrameCache {
             return false;
         }
         let key = frame.index;
-        if let Some(prev) = self.entries.remove(&key) {
-            self.used_bytes = self.used_bytes.saturating_sub(prev.byte_len());
-            self.remove_from_order(key);
+        if self.entries.contains_key(&key) {
+            self.remove_entry(key);
         }
 
         while self.used_bytes.saturating_add(frame_bytes) > self.budget_bytes {
-            let Some(oldest) = self.lru_order.pop_front() else {
+            let Some(oldest) = self.head else {
                 break;
             };
-            if let Some(evicted) = self.entries.remove(&oldest) {
-                self.used_bytes = self.used_bytes.saturating_sub(evicted.byte_len());
-            }
+            self.remove_entry(oldest);
         }
 
+        let prev_tail = self.tail;
+        if let Some(t) = prev_tail {
+            if let Some(node) = self.entries.get_mut(&t) {
+                node.next = Some(key);
+            }
+        } else {
+            self.head = Some(key);
+        }
+        self.tail = Some(key);
         self.used_bytes = self.used_bytes.saturating_add(frame_bytes);
-        self.entries.insert(key, frame);
-        self.lru_order.push_back(key);
+        self.entries.insert(
+            key,
+            CacheNode {
+                frame,
+                prev: prev_tail,
+                next: None,
+            },
+        );
         true
     }
 
     pub fn clear(&mut self) {
         self.entries.clear();
-        self.lru_order.clear();
+        self.head = None;
+        self.tail = None;
         self.used_bytes = 0;
     }
 
-    fn touch(&mut self, frame_index: usize) {
-        self.remove_from_order(frame_index);
-        self.lru_order.push_back(frame_index);
+    fn move_to_tail(&mut self, key: usize) {
+        if self.tail == Some(key) {
+            return;
+        }
+        let Some((prev, next)) = self.entries.get(&key).map(|n| (n.prev, n.next)) else {
+            return;
+        };
+        if let Some(p) = prev {
+            if let Some(node) = self.entries.get_mut(&p) {
+                node.next = next;
+            }
+        } else {
+            self.head = next;
+        }
+        if let Some(n) = next {
+            if let Some(node) = self.entries.get_mut(&n) {
+                node.prev = prev;
+            }
+        }
+        let old_tail = self.tail;
+        if let Some(t) = old_tail {
+            if let Some(node) = self.entries.get_mut(&t) {
+                node.next = Some(key);
+            }
+        } else {
+            self.head = Some(key);
+        }
+        if let Some(node) = self.entries.get_mut(&key) {
+            node.prev = old_tail;
+            node.next = None;
+        }
+        self.tail = Some(key);
     }
 
-    fn remove_from_order(&mut self, frame_index: usize) {
-        if let Some(pos) = self.lru_order.iter().position(|&k| k == frame_index) {
-            self.lru_order.remove(pos);
+    fn remove_entry(&mut self, key: usize) {
+        let Some(node) = self.entries.remove(&key) else {
+            return;
+        };
+        self.used_bytes = self.used_bytes.saturating_sub(node.frame.byte_len());
+        if let Some(p) = node.prev {
+            if let Some(prev_node) = self.entries.get_mut(&p) {
+                prev_node.next = node.next;
+            }
+        } else {
+            self.head = node.next;
+        }
+        if let Some(n) = node.next {
+            if let Some(next_node) = self.entries.get_mut(&n) {
+                next_node.prev = node.prev;
+            }
+        } else {
+            self.tail = node.prev;
         }
     }
 }
@@ -166,6 +232,22 @@ mod tests {
         assert!(cache.contains(0));
         assert!(!cache.contains(1));
         assert_eq!(cache.used_bytes(), 32);
+    }
+
+    #[test]
+    fn overwrite_and_repeated_touch_preserve_o1_lru_links() {
+        let mut cache = FrameCache::new(120);
+        assert!(cache.insert(fake_frame(0, 40)));
+        assert!(cache.insert(fake_frame(1, 40)));
+        assert!(cache.insert(fake_frame(2, 40)));
+        assert!(cache.insert(fake_frame(0, 40)));
+        assert!(cache.get(1).is_some());
+        assert!(cache.insert(fake_frame(3, 40)));
+        assert!(!cache.contains(2));
+        assert!(cache.contains(0));
+        assert!(cache.contains(1));
+        assert!(cache.contains(3));
+        assert_eq!(cache.used_bytes(), 120);
     }
 
     #[test]
