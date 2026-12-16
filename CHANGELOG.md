@@ -2,6 +2,36 @@
 
 All notable changes to `mivio` are documented in this file.
 
+## [1.0.2] - 2026-12-16
+
+### Fixed
+
+- **CI, Packaging & Dependencies**:
+  - Bundled `swresample-*.dll` alongside FFmpeg shared libraries in Windows CI/release packages, pinned SHA-256 checksum verification for the FFmpeg LGPL archive, and added clean-`PATH` `mivio.exe --check-ffmpeg` DLL smoke verification.
+  - Added `--version` (`-V`) and `--check-ffmpeg` CLI flags and `std::sync::Once` FFmpeg initialization.
+  - Scoped Linux-only `eframe` `x11` and `rfd` `xdg-portal`/`tokio` features to `[target.'cfg(target_os = "linux")'.dependencies]`.
+- **Core & Decoder Robustness**:
+  - Upgraded `FrameCache` to an `O(1)` doubly-linked LRU with zero extra dependencies.
+  - Bounded intermediate decode buffers (`DecodeCollector`) to the memory budget, added graduated keyframe seek backoff before frame-0 fallback, added near-PTS matching tolerance, guarded against extreme frame dimensions, and added a zero-copy RGBA fast path when stride matches row width.
+- **Playback & Timeline**:
+  - Replaced tick-interval playback with `i128` anchor-synced PTS timing and adaptive 2–16 ms repaint scheduling for smooth 60fps playback without half-speed drift while preserving 0% idle CPU.
+  - Replaced strided timeline marker sampling with lossless bucket aggregation (`<= 600` buckets) and rendered cached frame ranges on the timeline track.
+- **UI & Usability**:
+  - Preserved Display Aspect Ratio (DAR) in `Scale` zoom mode, smoothed `Fit` -> wheel zoom transitions, and clamped pan offsets to keep the video reachable.
+  - Added system CJK fallback fonts (Windows Yu Gothic/Meiryo/MS Gothic and Linux Noto) and an embedded window icon.
+  - Enforced `IMEAllowed(false)` consistently, auto-expired status notices after 4 seconds (with compact `< 800px` overlay), pruned missing files from Recent Files, and added formatted `Rate`, `Drops` count, and `TSV Header` / `CSV Header` copy buttons to the Inspector.
+
+### Changed
+
+- Split `crates/app/src/ui.rs` into cohesive submodules (`mod`, `input`, `boot`, `viewport`, `timeline`, `inspector`).
+
+## [1.0.1] - 2026-12-15
+
+### Changed
+
+- Refreshed visual design to the Modern Rounded UI (`#111216` canvas, `#1A1C22` surfaces, `#34D399` Soft Mint accent) and updated `assets/logo.svg` / `assets/icon.svg`.
+- Hardened Linux CI FFmpeg `apt-get` installation with `--no-install-recommends` and retries.
+
 ## [1.0.0] - 2026-12-15
 
 ### Added

@@ -32,7 +32,11 @@
 
 ```powershell
 mivio.exe path\to\capture.mp4
+mivio.exe --version
+mivio.exe --check-ffmpeg
 ```
+
+> **Verification & Windows SmartScreen**: Release packages include `SHA256SUMS.txt` so you can verify the archive with `Get-FileHash mivio-windows-x64.zip -Algorithm SHA256`. Because the portable binary is unsigned, Windows SmartScreen may show a warning on first launch—verify the checksum, then choose **More info -> Run anyway**.
 
 ## Keybindings
 
