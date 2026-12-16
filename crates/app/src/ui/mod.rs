@@ -1,0 +1,565 @@
+mod boot;
+mod input;
+mod inspector;
+mod timeline;
+mod viewport;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use egui::{
+    Align, Color32, ColorImage, Frame, Layout, Margin, RichText, Rounding, Sense, Stroke,
+    TextureFilter, TextureHandle, TextureOptions, Vec2,
+};
+use mivio_core::cache::DecodedFrame;
+use mivio_core::format::{
+    format_header_csv, format_header_tsv, format_measurement_csv, format_measurement_tsv,
+};
+use mivio_core::index::StreamRateKind;
+use mivio_core::ports::{ClipboardPort, DecodeError, FileDialogPort};
+use mivio_core::state::{AppPhase, AppState, BgEvent, WorkerAction};
+
+use crate::adapters::{save_frame_png, PersistedPrefs};
+use crate::theme;
+
+pub use viewport::{clamp_pan_offset, compute_fit_scale, compute_video_draw_size};
+
+const ZOOM_MIN: f32 = 0.25;
+const ZOOM_MAX: f32 = 16.0;
+const ZOOM_STEP_FACTOR: f32 = 1.25;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ZoomMode {
+    Fit,
+    Scale(f32),
+}
+
+impl ZoomMode {
+    pub fn label(self) -> String {
+        match self {
+            Self::Fit => "Fit".to_string(),
+            Self::Scale(s) => format!("{}%", (s * 100.0).round() as i32),
+        }
+    }
+
+    pub fn uses_nearest_filter(self) -> bool {
+        match self {
+            Self::Fit => false,
+            Self::Scale(s) => (s - 1.0).abs() < 0.01 || s >= 2.0,
+        }
+    }
+}
+
+pub struct MivioUi {
+    pub state: AppState,
+    pub prefs: PersistedPrefs,
+    pub zoom_mode: ZoomMode,
+    pub pan_offset: Vec2,
+    pub jump_modal_open: bool,
+    pub jump_input: String,
+    pub jump_focus_pending: bool,
+    frame_texture: Option<TextureHandle>,
+    uploaded_key: Option<(u64, usize, bool)>,
+    theme_applied: bool,
+    ime_allowed: Option<bool>,
+    last_notice_text: Option<String>,
+    notice_expires_ms: Option<u64>,
+}
+
+impl MivioUi {
+    pub fn new(started_ms: u64, cli_path: Option<PathBuf>, prefs: PersistedPrefs) -> Self {
+        let mut state = AppState::new(started_ms, cli_path);
+        state.hud_visible = prefs.hud_visible;
+        Self {
+            state,
+            prefs,
+            zoom_mode: ZoomMode::Fit,
+            pan_offset: Vec2::ZERO,
+            jump_modal_open: false,
+            jump_input: String::new(),
+            jump_focus_pending: false,
+            frame_texture: None,
+            uploaded_key: None,
+            theme_applied: false,
+            ime_allowed: None,
+            last_notice_text: None,
+            notice_expires_ms: None,
+        }
+    }
+
+    pub fn update(
+        &mut self,
+        ctx: &egui::Context,
+        now_ms: u64,
+        bg_events: Vec<BgEvent>,
+        clipboard: &mut dyn ClipboardPort,
+        dialog: &mut dyn FileDialogPort,
+    ) -> Vec<WorkerAction> {
+        if !self.theme_applied {
+            theme::apply_theme(ctx);
+            self.theme_applied = true;
+        }
+
+        let mut actions = Vec::new();
+        for evt in bg_events {
+            match &evt {
+                BgEvent::LoadComplete {
+                    generation_id,
+                    metadata,
+                    ..
+                } if *generation_id == self.state.active_generation_id => {
+                    self.prefs.record_opened_file(&metadata.path);
+                    self.zoom_mode = ZoomMode::Fit;
+                    self.pan_offset = Vec2::ZERO;
+                }
+                BgEvent::LoadFailed {
+                    generation_id,
+                    error: DecodeError::FileNotFound(missing),
+                } if *generation_id == self.state.active_generation_id => {
+                    self.prefs.remove_recent_file(Path::new(missing));
+                }
+                _ => {}
+            }
+            actions.extend(self.state.handle_bg_event(evt, now_ms));
+        }
+        actions.extend(self.state.tick(now_ms));
+
+        self.handle_dropped_files(ctx, &mut actions);
+        self.handle_keyboard(ctx, now_ms, clipboard, dialog, &mut actions);
+        self.sync_frame_texture(ctx);
+
+        let transition_alpha = self.state.transition_alpha(now_ms);
+        match &self.state.phase {
+            AppPhase::Booting { .. } => {
+                self.render_boot_screen(ctx, 1.0);
+            }
+            AppPhase::Transitioning { next, .. } => {
+                self.render_phase_preview(ctx, next);
+                if let Some(alpha) = transition_alpha {
+                    self.render_boot_overlay(ctx, alpha);
+                }
+            }
+            _ => {
+                self.render_workspace(ctx, now_ms, clipboard, dialog, &mut actions);
+            }
+        }
+
+        if self.jump_modal_open {
+            self.render_jump_modal(ctx, &mut actions);
+        }
+
+        if self.state.status_notice != self.last_notice_text {
+            self.last_notice_text = self.state.status_notice.clone();
+            self.notice_expires_ms = self
+                .state
+                .status_notice
+                .as_ref()
+                .map(|_| now_ms.saturating_add(4_000));
+        }
+        if let Some(exp) = self.notice_expires_ms {
+            if now_ms >= exp {
+                self.state.status_notice = None;
+                self.last_notice_text = None;
+                self.notice_expires_ms = None;
+            }
+        }
+
+        if self.ime_allowed != Some(false) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::IMEAllowed(false));
+            self.ime_allowed = Some(false);
+        }
+
+        let mut repaint_ms = self.state.next_repaint_delay_ms(now_ms);
+        if let Some(exp) = self.notice_expires_ms {
+            let rem = exp.saturating_sub(now_ms).max(16);
+            repaint_ms = Some(repaint_ms.map_or(rem, |cur| cur.min(rem)));
+        }
+        if let Some(delay_ms) = repaint_ms {
+            ctx.request_repaint_after(Duration::from_millis(delay_ms));
+        }
+
+        actions
+    }
+
+    fn trigger_open_dialog(
+        &mut self,
+        dialog: &mut dyn FileDialogPort,
+        actions: &mut Vec<WorkerAction>,
+    ) {
+        let initial_dir = self.prefs.last_folder.as_deref();
+        if let Some(path) = dialog.pick_video_file(initial_dir) {
+            if let Some(action) = self.state.open_file(path) {
+                actions.push(action);
+            }
+        }
+    }
+
+    fn copy_current_tsv(&mut self, clipboard: &mut dyn ClipboardPort) {
+        let AppPhase::Ready { session, .. } = &self.state.phase else {
+            return;
+        };
+        if let Some(tsv) = format_measurement_tsv(
+            &session.metadata.file_name,
+            &session.index,
+            session.displayed_frame,
+            session.t0_frame,
+        ) {
+            match clipboard.set_text(&tsv) {
+                Ok(()) => {
+                    self.state.status_notice =
+                        Some(format!("Copied TSV row for #{}", session.displayed_frame));
+                }
+                Err(err) => {
+                    self.state.status_notice = Some(err);
+                }
+            }
+        }
+    }
+
+    fn copy_current_csv(&mut self, clipboard: &mut dyn ClipboardPort) {
+        let AppPhase::Ready { session, .. } = &self.state.phase else {
+            return;
+        };
+        if let Some(csv) = format_measurement_csv(
+            &session.metadata.file_name,
+            &session.index,
+            session.displayed_frame,
+            session.t0_frame,
+        ) {
+            match clipboard.set_text(&csv) {
+                Ok(()) => {
+                    self.state.status_notice =
+                        Some(format!("Copied CSV row for #{}", session.displayed_frame));
+                }
+                Err(err) => {
+                    self.state.status_notice = Some(err);
+                }
+            }
+        }
+    }
+
+    fn copy_header_tsv(&mut self, clipboard: &mut dyn ClipboardPort) {
+        let header = format_header_tsv();
+        match clipboard.set_text(&header) {
+            Ok(()) => {
+                self.state.status_notice = Some("Copied 11-column TSV header".to_string());
+            }
+            Err(err) => {
+                self.state.status_notice = Some(err);
+            }
+        }
+    }
+
+    fn copy_header_csv(&mut self, clipboard: &mut dyn ClipboardPort) {
+        let header = format_header_csv();
+        match clipboard.set_text(&header) {
+            Ok(()) => {
+                self.state.status_notice = Some("Copied 11-column CSV header".to_string());
+            }
+            Err(err) => {
+                self.state.status_notice = Some(err);
+            }
+        }
+    }
+
+    fn copy_current_image(&mut self, clipboard: &mut dyn ClipboardPort) {
+        let AppPhase::Ready { session, .. } = &self.state.phase else {
+            return;
+        };
+        let Some(frame) = session.current_frame.as_ref() else {
+            return;
+        };
+        match clipboard.set_image_rgba(frame.width, frame.height, &frame.rgba) {
+            Ok(()) => {
+                self.state.status_notice = Some(format!(
+                    "Copied frame #{} ({}x{}) to clipboard",
+                    frame.index, frame.width, frame.height
+                ));
+            }
+            Err(err) => {
+                self.state.status_notice = Some(err);
+            }
+        }
+    }
+
+    fn export_current_png(&mut self, dialog: &mut dyn FileDialogPort) {
+        let AppPhase::Ready { session, .. } = &self.state.phase else {
+            return;
+        };
+        let Some(frame) = session.current_frame.as_ref() else {
+            return;
+        };
+        let stem = Path::new(&session.metadata.file_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("frame");
+        let default_name = format!("{stem}_f{:06}.png", frame.index);
+        let initial_dir = self
+            .prefs
+            .last_folder
+            .as_deref()
+            .or_else(|| session.metadata.path.parent());
+        if let Some(out_path) = dialog.pick_save_png_path(initial_dir, &default_name) {
+            match save_frame_png(&out_path, frame) {
+                Ok(()) => {
+                    self.state.status_notice = Some(format!(
+                        "Saved PNG: {}",
+                        out_path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("frame.png")
+                    ));
+                }
+                Err(err) => {
+                    self.state.status_notice = Some(err);
+                }
+            }
+        }
+    }
+
+    fn sync_frame_texture(&mut self, ctx: &egui::Context) {
+        let AppPhase::Ready {
+            generation_id,
+            session,
+        } = &self.state.phase
+        else {
+            return;
+        };
+        let Some(frame) = session.current_frame.as_ref() else {
+            return;
+        };
+        let nearest = self.zoom_mode.uses_nearest_filter();
+        let key = (*generation_id, frame.index, nearest);
+        if self.uploaded_key == Some(key) {
+            return;
+        }
+
+        let options = TextureOptions {
+            magnification: if nearest {
+                TextureFilter::Nearest
+            } else {
+                TextureFilter::Linear
+            },
+            minification: TextureFilter::Linear,
+            ..TextureOptions::default()
+        };
+        let image = frame_to_color_image(frame);
+        match self.frame_texture.as_mut() {
+            Some(handle) => {
+                handle.set(image, options);
+            }
+            None => {
+                let handle = ctx.load_texture("mivio_frame", image, options);
+                self.frame_texture = Some(handle);
+            }
+        }
+        self.uploaded_key = Some(key);
+    }
+
+    fn render_workspace(
+        &mut self,
+        ctx: &egui::Context,
+        now_ms: u64,
+        clipboard: &mut dyn ClipboardPort,
+        dialog: &mut dyn FileDialogPort,
+        actions: &mut Vec<WorkerAction>,
+    ) {
+        self.render_top_bar(ctx, dialog, actions);
+
+        if matches!(self.state.phase, AppPhase::Ready { .. }) {
+            self.render_bottom_dock(ctx, now_ms, actions);
+            let screen_w = ctx.screen_rect().width();
+            if self.state.detail_panel_open {
+                if screen_w < theme::OVERLAY_PANEL_THRESHOLD {
+                    self.render_detail_overlay(ctx, clipboard, dialog, actions);
+                } else {
+                    egui::SidePanel::right("mivio_detail_panel")
+                        .exact_width(theme::DETAIL_PANEL_WIDTH + theme::DETAIL_CARD_MARGIN * 2.0)
+                        .resizable(false)
+                        .frame(
+                            Frame::none()
+                                .fill(theme::BG_CANVAS)
+                                .inner_margin(Margin::same(theme::DETAIL_CARD_MARGIN)),
+                        )
+                        .show(ctx, |ui| {
+                            Frame::none()
+                                .fill(theme::BG_PANEL)
+                                .rounding(Rounding::same(theme::RADIUS_CARD))
+                                .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+                                .shadow(theme::floating_shadow())
+                                .inner_margin(Margin::same(14.0))
+                                .show(ui, |ui| {
+                                    ui.set_min_height(ui.available_height());
+                                    self.render_detail_contents(ui, clipboard, dialog, actions);
+                                });
+                        });
+                }
+            }
+        }
+
+        egui::CentralPanel::default()
+            .frame(Frame::none().fill(theme::BG_CANVAS))
+            .show(ctx, |ui| match &self.state.phase {
+                AppPhase::Idle => self.render_idle_dropzone(ui, dialog, actions),
+                AppPhase::LoadingVideo { .. } => self.render_loading_state(ui),
+                AppPhase::Error { .. } => self.render_error_state(ui, dialog, actions),
+                AppPhase::Ready { .. } => self.render_video_viewport(ui),
+                AppPhase::Booting { .. } | AppPhase::Transitioning { .. } => {}
+            });
+    }
+
+    fn render_top_bar(
+        &mut self,
+        ctx: &egui::Context,
+        dialog: &mut dyn FileDialogPort,
+        actions: &mut Vec<WorkerAction>,
+    ) {
+        let compact = ctx.screen_rect().width() < theme::COMPACT_WIDTH_THRESHOLD;
+        egui::TopBottomPanel::top("mivio_top_bar")
+            .exact_height(theme::TOP_BAR_HEIGHT)
+            .frame(
+                Frame::none()
+                    .fill(theme::BG_PANEL)
+                    .inner_margin(Margin::symmetric(14.0, 4.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.label(
+                        RichText::new("mivio")
+                            .strong()
+                            .size(14.5)
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                    let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                    ui.painter()
+                        .circle_filled(dot_rect.center(), 3.5, theme::ACCENT_PRIMARY);
+
+                    ui.add_space(4.0);
+
+                    if ui
+                        .add(ghost_button("Open"))
+                        .on_hover_text("Ctrl+O")
+                        .clicked()
+                    {
+                        self.trigger_open_dialog(dialog, actions);
+                    }
+
+                    if let AppPhase::Ready { session, .. } = &self.state.phase {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(&session.metadata.file_name)
+                                .strong()
+                                .color(theme::TEXT_PRIMARY),
+                        );
+                        let res = format!("{}x{}", session.metadata.width, session.metadata.height);
+                        render_meta_pill(ui, &res, theme::TEXT_SECONDARY);
+                        if !compact {
+                            let codec_info = format!(
+                                "{} · {}",
+                                session.metadata.codec_name, session.metadata.pixel_format
+                            );
+                            render_meta_pill(ui, &codec_info, theme::TEXT_SECONDARY);
+                            if session.metadata.has_non_square_sar() {
+                                let sar = format!(
+                                    "SAR {}:{}",
+                                    session.metadata.sar_num, session.metadata.sar_den
+                                );
+                                render_meta_pill(ui, &sar, theme::STATUS_WARN);
+                            }
+                            let rate_badge = match session.index.rate_kind() {
+                                StreamRateKind::Cfr => "CFR",
+                                StreamRateKind::Vfr => "VFR",
+                                StreamRateKind::NotApplicable => "N/A",
+                            };
+                            let badge_color = match session.index.rate_kind() {
+                                StreamRateKind::Vfr => theme::STATUS_WARN,
+                                _ => theme::TEXT_SECONDARY,
+                            };
+                            render_meta_pill(ui, rate_badge, badge_color);
+                        }
+                    }
+
+                    if let Some(notice) = &self.state.status_notice {
+                        if !compact {
+                            ui.add_space(6.0);
+                            ui.label(RichText::new(notice).small().color(theme::ACCENT_PRIMARY));
+                        }
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let inspector_btn = ui
+                            .add(toggle_button("Inspector", self.state.detail_panel_open))
+                            .on_hover_text("Toggle Detail Card (D / Tab)");
+                        if inspector_btn.clicked() {
+                            self.state.detail_panel_open = !self.state.detail_panel_open;
+                        }
+
+                        let hud_btn = ui
+                            .add(toggle_button("HUD", self.state.hud_visible))
+                            .on_hover_text("Toggle Pill HUD (H)");
+                        if hud_btn.clicked() {
+                            self.state.hud_visible = !self.state.hud_visible;
+                            self.prefs.hud_visible = self.state.hud_visible;
+                        }
+
+                        if matches!(self.state.phase, AppPhase::Ready { .. })
+                            && ui
+                                .add(ghost_button_rich(
+                                    RichText::new(self.zoom_mode.label())
+                                        .monospace()
+                                        .color(theme::TEXT_PRIMARY),
+                                ))
+                                .on_hover_text("Click to toggle Fit / 100% (F / 1)")
+                                .clicked()
+                        {
+                            self.zoom_mode = match self.zoom_mode {
+                                ZoomMode::Fit => ZoomMode::Scale(1.0),
+                                ZoomMode::Scale(_) => ZoomMode::Fit,
+                            };
+                            self.pan_offset = Vec2::ZERO;
+                        }
+                    });
+                });
+            });
+    }
+}
+
+fn ghost_button(label: &str) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(label).color(theme::TEXT_PRIMARY))
+        .fill(Color32::TRANSPARENT)
+        .stroke(Stroke::NONE)
+        .rounding(Rounding::same(theme::RADIUS_CONTROL))
+}
+
+fn ghost_button_rich(text: RichText) -> egui::Button<'static> {
+    egui::Button::new(text)
+        .fill(Color32::TRANSPARENT)
+        .stroke(Stroke::NONE)
+        .rounding(Rounding::same(theme::RADIUS_CONTROL))
+}
+
+fn toggle_button(label: &str, active: bool) -> egui::Button<'_> {
+    let (fill, text_color) = if active {
+        (theme::ACCENT_TINT, theme::ACCENT_PRIMARY)
+    } else {
+        (Color32::TRANSPARENT, theme::TEXT_SECONDARY)
+    };
+    egui::Button::new(RichText::new(label).color(text_color))
+        .fill(fill)
+        .stroke(Stroke::NONE)
+        .rounding(Rounding::same(theme::RADIUS_CONTROL))
+}
+
+fn render_meta_pill(ui: &mut egui::Ui, text: &str, color: Color32) {
+    Frame::none()
+        .fill(theme::BG_CONTROL)
+        .rounding(Rounding::same(theme::RADIUS_CONTROL))
+        .inner_margin(Margin::symmetric(8.0, 2.0))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).small().color(color));
+        });
+}
+
+fn frame_to_color_image(frame: &DecodedFrame) -> ColorImage {
+    ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.rgba)
+}

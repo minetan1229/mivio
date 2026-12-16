@@ -1,0 +1,366 @@
+use egui::{Align, Frame, Layout, Margin, Pos2, Rect, RichText, Rounding, Sense, Stroke, Vec2};
+use mivio_core::index::AnomalyFlag;
+use mivio_core::state::{AppPhase, WorkerAction};
+
+use crate::theme;
+
+use super::{ghost_button, MivioUi};
+
+impl MivioUi {
+    pub(super) fn render_bottom_dock(
+        &mut self,
+        ctx: &egui::Context,
+        now_ms: u64,
+        actions: &mut Vec<WorkerAction>,
+    ) {
+        let screen_w = ctx.screen_rect().width();
+        let inner_h = theme::TIMELINE_HEIGHT + theme::TRANSPORT_HEIGHT + 16.0;
+        let total_h = inner_h + theme::DOCK_OUTER_MARGIN * 2.0;
+        egui::TopBottomPanel::bottom("mivio_bottom_dock")
+            .exact_height(total_h)
+            .frame(
+                Frame::none()
+                    .fill(theme::BG_CANVAS)
+                    .inner_margin(Margin::symmetric(
+                        theme::DOCK_OUTER_MARGIN,
+                        theme::DOCK_OUTER_MARGIN,
+                    )),
+            )
+            .show(ctx, |ui| {
+                let avail_w = ui.available_width();
+                let dock_w = if screen_w >= theme::WIDE_LAYOUT_THRESHOLD {
+                    avail_w.min(theme::DOCK_MAX_WIDTH)
+                } else {
+                    avail_w
+                };
+                let side_pad = ((avail_w - dock_w) * 0.5).max(0.0);
+                ui.horizontal(|ui| {
+                    if side_pad > 0.0 {
+                        ui.add_space(side_pad);
+                    }
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(dock_w, inner_h),
+                        Layout::top_down(Align::LEFT),
+                        |ui| {
+                            Frame::none()
+                                .fill(theme::BG_PANEL)
+                                .rounding(Rounding::same(theme::RADIUS_DOCK))
+                                .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+                                .shadow(theme::floating_shadow())
+                                .inner_margin(Margin::symmetric(14.0, 8.0))
+                                .show(ui, |ui| {
+                                    ui.set_width((dock_w - 28.0).max(120.0));
+                                    self.render_timeline(ui, actions);
+                                    ui.add_space(4.0);
+                                    self.render_transport(ui, now_ms, actions);
+                                });
+                        },
+                    );
+                });
+            });
+    }
+
+    fn render_timeline(&mut self, ui: &mut egui::Ui, actions: &mut Vec<WorkerAction>) {
+        let desired = Vec2::new(ui.available_width(), theme::TIMELINE_HEIGHT - 8.0);
+        let (rect, response) = ui.allocate_exact_size(desired, Sense::click_and_drag());
+        let painter = ui.painter_at(rect);
+
+        let hovered_or_dragged = response.hovered() || response.dragged();
+        let track_h = if hovered_or_dragged { 8.0 } else { 6.0 };
+        let track_radius = track_h * 0.5;
+        let track_rect = Rect::from_min_max(
+            Pos2::new(rect.left() + 8.0, rect.center().y - track_radius),
+            Pos2::new(rect.right() - 8.0, rect.center().y + track_radius),
+        );
+        painter.rect_filled(track_rect, Rounding::same(track_radius), theme::BG_CONTROL);
+
+        let AppPhase::Ready { session, .. } = &self.state.phase else {
+            return;
+        };
+
+        let total = session.total_frames();
+        let denom = total.saturating_sub(1).max(1) as f32;
+        let x_for = |idx: usize| -> f32 {
+            let frac = (idx as f32 / denom).clamp(0.0, 1.0);
+            track_rect.left() + track_rect.width() * frac
+        };
+
+        let cached = session.cache.cached_indices();
+        let mut span_idx = 0usize;
+        while span_idx < cached.len() {
+            let start = cached[span_idx];
+            let mut end = start;
+            while span_idx + 1 < cached.len() && cached[span_idx + 1] == end + 1 {
+                span_idx += 1;
+                end = cached[span_idx];
+            }
+            let x0 = x_for(start);
+            let x1 = x_for(end).max(x0 + 2.0).min(track_rect.right());
+            let cached_rect = Rect::from_min_max(
+                Pos2::new(x0, track_rect.top()),
+                Pos2::new(x1, track_rect.bottom()),
+            );
+            painter.rect_filled(cached_rect, Rounding::same(track_radius), theme::BG_ACTIVE);
+            span_idx += 1;
+        }
+
+        let playhead_x = x_for(session.displayed_frame);
+        if playhead_x > track_rect.left() {
+            let played_rect = Rect::from_min_max(
+                track_rect.min,
+                Pos2::new(
+                    playhead_x.max(track_rect.left() + track_h),
+                    track_rect.bottom(),
+                ),
+            );
+            painter.rect_filled(
+                played_rect,
+                Rounding::same(track_radius),
+                theme::ACCENT_PRIMARY,
+            );
+        }
+
+        let buckets = (track_rect.width().round() as usize).clamp(1, 600);
+        let mut bucket_keyframe = vec![false; buckets];
+        let mut bucket_anomaly = vec![false; buckets];
+        for entry in session.index.entries() {
+            let b = if total <= 1 {
+                0
+            } else {
+                ((entry.index * (buckets - 1)) / (total - 1)).min(buckets - 1)
+            };
+            if entry.is_keyframe {
+                bucket_keyframe[b] = true;
+            }
+            if entry
+                .anomalies
+                .iter()
+                .any(|a| matches!(a, AnomalyFlag::Drop | AnomalyFlag::Dup))
+            {
+                bucket_anomaly[b] = true;
+            }
+        }
+        for b in 0..buckets {
+            if !bucket_keyframe[b] && !bucket_anomaly[b] {
+                continue;
+            }
+            let frac = if buckets <= 1 {
+                0.0
+            } else {
+                b as f32 / (buckets - 1) as f32
+            };
+            let x = track_rect.left() + track_rect.width() * frac;
+            if bucket_keyframe[b] {
+                painter.line_segment(
+                    [
+                        Pos2::new(x, track_rect.bottom() + 3.0),
+                        Pos2::new(x, track_rect.bottom() + 6.0),
+                    ],
+                    Stroke::new(1.0_f32, theme::BG_ACTIVE),
+                );
+            }
+            if bucket_anomaly[b] {
+                painter.circle_filled(
+                    Pos2::new(x, track_rect.top() - 4.0),
+                    2.0,
+                    theme::STATUS_WARN,
+                );
+            }
+        }
+
+        if let Some(t0) = session.t0_frame {
+            let t0_x = x_for(t0);
+            painter.circle_filled(
+                Pos2::new(t0_x, track_rect.bottom() + 5.0),
+                3.0,
+                theme::ACCENT_T0_MARKER,
+            );
+        }
+
+        if response.dragged() {
+            painter.line_segment(
+                [
+                    Pos2::new(playhead_x, rect.top() + 1.0),
+                    Pos2::new(playhead_x, rect.bottom() - 1.0),
+                ],
+                Stroke::new(1.0_f32, theme::BORDER_FOCUS),
+            );
+        }
+
+        let knob_radius = if hovered_or_dragged { 7.0 } else { 6.0 };
+        let knob_center = Pos2::new(playhead_x, rect.center().y);
+        painter.circle(
+            knob_center,
+            knob_radius,
+            theme::TEXT_PRIMARY,
+            Stroke::new(2.0_f32, theme::ACCENT_PRIMARY),
+        );
+
+        let scrub_pos = if response.clicked() || response.dragged() {
+            response.interact_pointer_pos()
+        } else {
+            None
+        };
+        if let Some(pos) = scrub_pos {
+            let frac = ((pos.x - track_rect.left()) / track_rect.width().max(1.0)).clamp(0.0, 1.0);
+            let target = (frac * denom).round() as usize;
+            if let Some(action) = self.state.jump_to(target) {
+                actions.push(action);
+            }
+        }
+    }
+
+    fn render_transport(
+        &mut self,
+        ui: &mut egui::Ui,
+        now_ms: u64,
+        actions: &mut Vec<WorkerAction>,
+    ) {
+        let (is_playing, displayed, total, has_t0) = match &self.state.phase {
+            AppPhase::Ready { session, .. } => (
+                session.is_playing,
+                session.displayed_frame,
+                session.total_frames(),
+                session.t0_frame.is_some(),
+            ),
+            _ => return,
+        };
+
+        let mut step_delta: Option<i64> = None;
+        let mut jump_target: Option<usize> = None;
+        let mut toggle_play = false;
+        let mut set_t0 = false;
+        let mut clear_t0 = false;
+        let mut jump_t0 = false;
+        let mut open_jump = false;
+
+        let compact = ui.ctx().screen_rect().width() < theme::COMPACT_WIDTH_THRESHOLD;
+        ui.horizontal_centered(|ui| {
+            if !compact
+                && ui
+                    .add(ghost_button("|<"))
+                    .on_hover_text("First frame (Home)")
+                    .clicked()
+            {
+                jump_target = Some(0);
+            }
+            if !compact
+                && ui
+                    .add(ghost_button("-10"))
+                    .on_hover_text("Shift+Left")
+                    .clicked()
+            {
+                step_delta = Some(-10);
+            }
+            if ui
+                .add(ghost_button("-1"))
+                .on_hover_text("Left / ,")
+                .clicked()
+            {
+                step_delta = Some(-1);
+            }
+            let play_label = if is_playing { "Pause" } else { "Play" };
+            let play_btn = egui::Button::new(
+                RichText::new(play_label)
+                    .strong()
+                    .color(theme::TEXT_ON_ACCENT),
+            )
+            .fill(theme::ACCENT_PRIMARY)
+            .stroke(Stroke::NONE)
+            .rounding(Rounding::same(theme::RADIUS_PILL));
+            if ui.add(play_btn).on_hover_text("Space").clicked() {
+                toggle_play = true;
+            }
+            if ui
+                .add(ghost_button("+1"))
+                .on_hover_text("Right / .")
+                .clicked()
+            {
+                step_delta = Some(1);
+            }
+            if !compact
+                && ui
+                    .add(ghost_button("+10"))
+                    .on_hover_text("Shift+Right")
+                    .clicked()
+            {
+                step_delta = Some(10);
+            }
+            if !compact
+                && ui
+                    .add(ghost_button(">|"))
+                    .on_hover_text("Last frame (End)")
+                    .clicked()
+            {
+                jump_target = Some(total.saturating_sub(1));
+            }
+
+            ui.add_space(6.0);
+
+            if ui
+                .add(ghost_button("Set T0"))
+                .on_hover_text("Mark reference (T)")
+                .clicked()
+            {
+                set_t0 = true;
+            }
+            if !compact
+                && ui
+                    .add_enabled(has_t0, ghost_button("Jump T0"))
+                    .on_hover_text("Jump to T0 (Ctrl+T)")
+                    .clicked()
+            {
+                jump_t0 = true;
+            }
+            if !compact
+                && ui
+                    .add_enabled(has_t0, ghost_button("Clear T0"))
+                    .on_hover_text("Shift+T")
+                    .clicked()
+            {
+                clear_t0 = true;
+            }
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let pos_text = format!("#{displayed} / {}", total.saturating_sub(1));
+                if ui
+                    .button(RichText::new(pos_text).monospace())
+                    .on_hover_text("Jump to frame (G / Ctrl+G)")
+                    .clicked()
+                {
+                    open_jump = true;
+                }
+            });
+        });
+
+        if let Some(d) = step_delta {
+            if let Some(action) = self.state.step(d) {
+                actions.push(action);
+            }
+        }
+        if let Some(idx) = jump_target {
+            if let Some(action) = self.state.jump_to(idx) {
+                actions.push(action);
+            }
+        }
+        if toggle_play {
+            if let Some(action) = self.state.toggle_play(now_ms) {
+                actions.push(action);
+            }
+        }
+        if set_t0 {
+            self.state.set_t0();
+        }
+        if clear_t0 {
+            self.state.clear_t0();
+        }
+        if jump_t0 {
+            if let Some(action) = self.state.jump_t0() {
+                actions.push(action);
+            }
+        }
+        if open_jump {
+            self.open_jump_modal();
+        }
+    }
+}
