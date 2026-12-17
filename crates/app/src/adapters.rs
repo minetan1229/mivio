@@ -157,6 +157,35 @@ pub fn save_frame_png(path: &Path, frame: &DecodedFrame) -> Result<(), String> {
         .write_header()
         .map_err(|e| format!("Failed to write PNG header: {e}"))?;
     writer
-        .write_image_data(&frame.opaque_rgba())
+        .write_image_data(&frame.rgba)
         .map_err(|e| format!("Failed to write PNG pixels: {e}"))
+}
+
+pub fn load_system_cjk_font() -> Option<(String, Vec<u8>)> {
+    let candidates: &[(&str, &str)] = if cfg!(target_os = "windows") {
+        &[
+            ("cjk_yugothic_m", r"C:\Windows\Fonts\YuGothM.ttc"),
+            ("cjk_yugothic_r", r"C:\Windows\Fonts\YuGothR.ttc"),
+            ("cjk_meiryo", r"C:\Windows\Fonts\meiryo.ttc"),
+            ("cjk_msgothic", r"C:\Windows\Fonts\msgothic.ttc"),
+        ]
+    } else {
+        &[
+            (
+                "cjk_noto_jp",
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            ),
+            (
+                "cjk_noto_cjk",
+                "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            ),
+        ]
+    };
+
+    for &(name, path) in candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            return Some((name.to_string(), bytes));
+        }
+    }
+    None
 }

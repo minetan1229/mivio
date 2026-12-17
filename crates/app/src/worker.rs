@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
+use mivio_core::cache::DecodedFrame;
 use mivio_core::index::FrameIndexTable;
 use mivio_core::ports::{DecodeError, FrameDecoder};
 use mivio_core::state::{BgEvent, LoadPhase, WorkerAction};
@@ -21,12 +22,17 @@ enum WorkerCommand {
         target_index: usize,
         cancel_token: Arc<AtomicBool>,
     },
+    SavePng {
+        path: PathBuf,
+        frame: Arc<DecodedFrame>,
+    },
     Shutdown,
 }
 
 pub struct WorkerHandle {
     tx: mpsc::Sender<WorkerCommand>,
     rx: mpsc::Receiver<BgEvent>,
+    active_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     join: Option<JoinHandle<()>>,
 }
 
@@ -34,6 +40,7 @@ impl WorkerHandle {
     pub fn spawn(ctx: egui::Context) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCommand>();
         let (evt_tx, evt_rx) = mpsc::channel::<BgEvent>();
+        let active_cancel = Arc::new(Mutex::new(None));
 
         let join = thread::spawn(move || {
             worker_loop(cmd_rx, evt_tx, ctx);
@@ -44,6 +51,7 @@ impl WorkerHandle {
         Self {
             tx: cmd_tx,
             rx: evt_rx,
+            active_cancel,
             join: Some(join),
         }
     }
@@ -54,22 +62,33 @@ impl WorkerHandle {
                 generation_id,
                 path,
                 cancel_token,
-            } => WorkerCommand::Load {
-                generation_id,
-                path,
-                cancel_token,
-            },
+            } => {
+                if let Ok(mut guard) = self.active_cancel.lock() {
+                    *guard = Some(cancel_token.clone());
+                }
+                WorkerCommand::Load {
+                    generation_id,
+                    path,
+                    cancel_token,
+                }
+            }
             WorkerAction::DecodeTarget {
                 generation_id,
                 keyframe_index,
                 target_index,
                 cancel_token,
-            } => WorkerCommand::Decode {
-                generation_id,
-                keyframe_index,
-                target_index,
-                cancel_token,
-            },
+            } => {
+                if let Ok(mut guard) = self.active_cancel.lock() {
+                    *guard = Some(cancel_token.clone());
+                }
+                WorkerCommand::Decode {
+                    generation_id,
+                    keyframe_index,
+                    target_index,
+                    cancel_token,
+                }
+            }
+            WorkerAction::SavePng { path, frame } => WorkerCommand::SavePng { path, frame },
         };
         let _ = self.tx.send(cmd);
     }
@@ -85,6 +104,11 @@ impl WorkerHandle {
 
 impl Drop for WorkerHandle {
     fn drop(&mut self) {
+        if let Ok(guard) = self.active_cancel.lock() {
+            if let Some(token) = guard.as_ref() {
+                token.store(true, Ordering::Release);
+            }
+        }
         let _ = self.tx.send(WorkerCommand::Shutdown);
         if let Some(handle) = self.join.take() {
             let _ = handle.join();
@@ -102,7 +126,7 @@ fn worker_loop(
     evt_tx: mpsc::Sender<BgEvent>,
     ctx: egui::Context,
 ) {
-    let mut active_decoder: Option<(u64, FfmpegDecoder, FrameIndexTable)> = None;
+    let mut active_decoder: Option<(u64, FfmpegDecoder, Arc<FrameIndexTable>)> = None;
 
     while let Ok(cmd) = cmd_rx.recv() {
         match cmd {
@@ -110,6 +134,8 @@ fn worker_loop(
                 send_event(&evt_tx, &ctx, BgEvent::ConfigLoaded);
                 init_ffmpeg();
                 send_event(&evt_tx, &ctx, BgEvent::FfmpegInitOk);
+                let font = crate::adapters::load_system_cjk_font();
+                send_event(&evt_tx, &ctx, BgEvent::FontsLoaded(font));
             }
             WorkerCommand::Load {
                 generation_id,
@@ -212,15 +238,15 @@ fn worker_loop(
                     }
                 };
 
-                let index_for_ui = index.clone();
-                active_decoder = Some((generation_id, decoder, index));
+                let index = Arc::new(index);
+                active_decoder = Some((generation_id, decoder, Arc::clone(&index)));
                 send_event(
                     &evt_tx,
                     &ctx,
                     BgEvent::LoadComplete {
                         generation_id,
                         metadata: Box::new(metadata),
-                        index: Box::new(index_for_ui),
+                        index,
                         frame0,
                     },
                 );
@@ -265,6 +291,19 @@ fn worker_loop(
                         }
                     }
                 }
+            }
+            WorkerCommand::SavePng { path, frame } => {
+                let notice = match crate::adapters::save_frame_png(&path, &frame) {
+                    Ok(()) => {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| path.display().to_string());
+                        format!("Saved {name}")
+                    }
+                    Err(err) => err,
+                };
+                send_event(&evt_tx, &ctx, BgEvent::StatusNotice(notice));
             }
             WorkerCommand::Shutdown => break,
         }

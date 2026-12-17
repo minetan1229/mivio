@@ -1,3 +1,6 @@
+mod boot;
+mod playback;
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -39,6 +42,8 @@ pub enum BgEvent {
     ConfigLoaded,
     FfmpegInitOk,
     FfmpegInitFailed(String),
+    FontsLoaded(Option<(String, Vec<u8>)>),
+    StatusNotice(String),
     LoadProgress {
         generation_id: u64,
         phase: LoadPhase,
@@ -48,7 +53,7 @@ pub enum BgEvent {
     LoadComplete {
         generation_id: u64,
         metadata: Box<VideoMetadata>,
-        index: Box<FrameIndexTable>,
+        index: Arc<FrameIndexTable>,
         frame0: Arc<DecodedFrame>,
     },
     LoadFailed {
@@ -80,12 +85,16 @@ pub enum WorkerAction {
         target_index: usize,
         cancel_token: Arc<AtomicBool>,
     },
+    SavePng {
+        path: PathBuf,
+        frame: Arc<DecodedFrame>,
+    },
 }
 
 #[derive(Debug)]
 pub struct VideoSession {
     pub metadata: VideoMetadata,
-    pub index: FrameIndexTable,
+    pub index: Arc<FrameIndexTable>,
     pub cache: FrameCache,
     pub current_frame: Option<Arc<DecodedFrame>>,
     pub displayed_frame: usize,
@@ -102,7 +111,7 @@ pub struct VideoSession {
 impl VideoSession {
     pub fn new(
         metadata: VideoMetadata,
-        index: FrameIndexTable,
+        index: Arc<FrameIndexTable>,
         frame0: Arc<DecodedFrame>,
         budget_bytes: usize,
     ) -> Self {
@@ -218,6 +227,7 @@ impl AppState {
     pub fn needs_repaint(&self) -> bool {
         match &self.phase {
             AppPhase::Booting { .. } | AppPhase::Transitioning { .. } => true,
+            AppPhase::LoadingVideo { progress: None, .. } => true,
             AppPhase::LoadingVideo { .. } => false,
             AppPhase::Ready { session, .. } => session.is_playing,
             AppPhase::Idle | AppPhase::Error { .. } => false,
@@ -226,7 +236,9 @@ impl AppState {
 
     pub fn next_repaint_delay_ms(&self, now_ms: u64) -> Option<u64> {
         match &self.phase {
-            AppPhase::Booting { .. } | AppPhase::Transitioning { .. } => Some(16),
+            AppPhase::Booting { .. }
+            | AppPhase::Transitioning { .. }
+            | AppPhase::LoadingVideo { progress: None, .. } => Some(16),
             AppPhase::Ready { session, .. } if session.is_playing => {
                 let next_idx = session.displayed_frame + 1;
                 if next_idx >= session.total_frames() {
@@ -312,6 +324,10 @@ impl AppState {
                     recoverable: false,
                 };
             }
+            BgEvent::FontsLoaded(_) => {}
+            BgEvent::StatusNotice(msg) => {
+                self.status_notice = Some(msg);
+            }
             BgEvent::LoadProgress {
                 generation_id,
                 phase,
@@ -369,7 +385,7 @@ impl AppState {
                 }
                 let session = Box::new(VideoSession::new(
                     *metadata,
-                    *index,
+                    index,
                     frame0,
                     self.cache_budget_bytes,
                 ));
@@ -532,15 +548,6 @@ impl AppState {
         actions
     }
 
-    pub fn skip_boot_anim(&mut self, now_ms: u64) -> Vec<WorkerAction> {
-        if let AppPhase::Booting { skip_requested, .. } = &mut self.phase {
-            *skip_requested = true;
-        }
-        let mut actions = Vec::new();
-        self.try_advance_boot(now_ms, &mut actions);
-        actions
-    }
-
     pub fn open_file(&mut self, path: PathBuf) -> Option<WorkerAction> {
         match &self.phase {
             AppPhase::Booting { .. } | AppPhase::Transitioning { .. } => {
@@ -592,277 +599,6 @@ impl AppState {
             _ => {}
         }
     }
-
-    pub fn step(&mut self, delta: i64) -> Option<WorkerAction> {
-        let target = {
-            let AppPhase::Ready { session, .. } = &mut self.phase else {
-                return None;
-            };
-            session.is_playing = false;
-            session.play_anchor_wall_ms = None;
-            session.play_anchor_pts = None;
-            let max_idx = session.total_frames().saturating_sub(1);
-            let next = (session.target_frame as i64 + delta).clamp(0, max_idx as i64) as usize;
-            session.target_frame = next;
-            next
-        };
-        self.request_frame_internal(target)
-    }
-
-    pub fn step_hold_repeat(&mut self, delta: i64, now_ms: u64) -> Option<WorkerAction> {
-        let can_step = {
-            let AppPhase::Ready { session, .. } = &mut self.phase else {
-                return None;
-            };
-            if session.in_flight || session.displayed_frame != session.target_frame {
-                return None;
-            }
-            if let Some(last) = session.last_repeat_ms {
-                if now_ms.saturating_sub(last) < REPEAT_INTERVAL_MS {
-                    return None;
-                }
-            }
-            session.last_repeat_ms = Some(now_ms);
-            true
-        };
-        if can_step {
-            self.step(delta)
-        } else {
-            None
-        }
-    }
-
-    pub fn release_key_hold(&mut self) {
-        if let AppPhase::Ready { session, .. } = &mut self.phase {
-            session.last_repeat_ms = None;
-        }
-    }
-
-    pub fn jump_to(&mut self, frame_index: usize) -> Option<WorkerAction> {
-        let target = {
-            let AppPhase::Ready { session, .. } = &mut self.phase else {
-                return None;
-            };
-            session.is_playing = false;
-            session.play_anchor_wall_ms = None;
-            session.play_anchor_pts = None;
-            let clamped = frame_index.min(session.total_frames().saturating_sub(1));
-            session.target_frame = clamped;
-            clamped
-        };
-        self.request_frame_internal(target)
-    }
-
-    pub fn toggle_play(&mut self, now_ms: u64) -> Option<WorkerAction> {
-        let restart_zero = {
-            let AppPhase::Ready { session, .. } = &mut self.phase else {
-                return None;
-            };
-            if session.is_playing {
-                session.is_playing = false;
-                session.play_anchor_wall_ms = None;
-                session.play_anchor_pts = None;
-                return None;
-            }
-            let max_idx = session.total_frames().saturating_sub(1);
-            if session.displayed_frame >= max_idx && max_idx > 0 {
-                session.target_frame = 0;
-                session.is_playing = true;
-                session.play_anchor_wall_ms = Some(now_ms);
-                session.play_anchor_pts = Some(session.index.first_pts());
-                true
-            } else if max_idx > 0 {
-                session.is_playing = true;
-                session.play_anchor_wall_ms = Some(now_ms);
-                session.play_anchor_pts =
-                    session.index.entry(session.displayed_frame).map(|e| e.pts);
-                false
-            } else {
-                false
-            }
-        };
-
-        if restart_zero {
-            self.request_frame_internal(0)
-        } else {
-            None
-        }
-    }
-
-    pub fn set_t0(&mut self) {
-        if let AppPhase::Ready { session, .. } = &mut self.phase {
-            session.t0_frame = Some(session.displayed_frame);
-        }
-    }
-
-    pub fn clear_t0(&mut self) {
-        if let AppPhase::Ready { session, .. } = &mut self.phase {
-            session.t0_frame = None;
-        }
-    }
-
-    pub fn jump_t0(&mut self) -> Option<WorkerAction> {
-        let t0 = match &self.phase {
-            AppPhase::Ready { session, .. } => session.t0_frame?,
-            _ => return None,
-        };
-        self.jump_to(t0)
-    }
-
-    fn try_advance_boot(&mut self, now_ms: u64, _actions: &mut Vec<WorkerAction>) {
-        let should_transition = match &self.phase {
-            AppPhase::Booting {
-                started_ms,
-                config_loaded,
-                ffmpeg_ready,
-                skip_requested,
-                ..
-            } => {
-                let core_ready = *config_loaded && *ffmpeg_ready;
-                let splash_done =
-                    *skip_requested || now_ms.saturating_sub(*started_ms) >= MIN_SPLASH_MS;
-                core_ready && splash_done
-            }
-            _ => false,
-        };
-
-        if !should_transition {
-            return;
-        }
-
-        let old = std::mem::replace(&mut self.phase, AppPhase::Idle);
-        if let AppPhase::Booting {
-            cli_path,
-            cli_generation,
-            cli_load_phase,
-            cli_scanned_packets,
-            cli_progress,
-            cli_ready,
-            cli_error,
-            ..
-        } = old
-        {
-            let next_phase = if let Some(session) = cli_ready {
-                AppPhase::Ready {
-                    generation_id: cli_generation.unwrap_or(self.active_generation_id),
-                    session,
-                }
-            } else if let Some(err) = cli_error {
-                AppPhase::Error {
-                    generation_id: cli_generation.unwrap_or(self.active_generation_id),
-                    kind: ErrorKind::LoadFailed,
-                    message: err.to_string(),
-                    recoverable: true,
-                }
-            } else if let (Some(path), Some(gen_id)) = (cli_path, cli_generation) {
-                AppPhase::LoadingVideo {
-                    generation_id: gen_id,
-                    path,
-                    phase: cli_load_phase.unwrap_or(LoadPhase::OpeningContainer),
-                    scanned_packets: cli_scanned_packets,
-                    progress: cli_progress,
-                }
-            } else {
-                AppPhase::Idle
-            };
-
-            self.phase = AppPhase::Transitioning {
-                started_ms: now_ms,
-                next: Box::new(next_phase),
-            };
-        }
-    }
-
-    fn advance_playback(&mut self, now_ms: u64) -> Option<WorkerAction> {
-        let next_target = {
-            let AppPhase::Ready { session, .. } = &mut self.phase else {
-                return None;
-            };
-            if !session.is_playing || session.in_flight {
-                return None;
-            }
-            let max_idx = session.total_frames().saturating_sub(1);
-            if session.displayed_frame >= max_idx {
-                session.is_playing = false;
-                session.play_anchor_wall_ms = None;
-                session.play_anchor_pts = None;
-                return None;
-            }
-            let anchor_wall = match session.play_anchor_wall_ms {
-                Some(w) => w,
-                None => {
-                    session.play_anchor_wall_ms = Some(now_ms);
-                    now_ms
-                }
-            };
-            let anchor_pts = match session.play_anchor_pts {
-                Some(p) => p,
-                None => {
-                    let p = session
-                        .index
-                        .entry(session.displayed_frame)
-                        .map(|e| e.pts)
-                        .unwrap_or_else(|| session.index.first_pts());
-                    session.play_anchor_pts = Some(p);
-                    p
-                }
-            };
-            let elapsed_ms = i128::from(now_ms.saturating_sub(anchor_wall));
-            let tb = session.index.time_base();
-            let mut due_idx = session.displayed_frame;
-            for idx in (session.displayed_frame + 1)..=max_idx {
-                let Some(entry) = session.index.entry(idx) else {
-                    break;
-                };
-                let delta_pts = entry.pts.saturating_sub(anchor_pts);
-                let frame_due_ms = crate::time::Rational::from_pts_delta(delta_pts, tb)
-                    .and_then(|r| r.scale_round_half_away(1_000))
-                    .unwrap_or(0);
-                if frame_due_ms <= elapsed_ms {
-                    due_idx = idx;
-                } else {
-                    break;
-                }
-            }
-            if due_idx == session.displayed_frame {
-                return None;
-            }
-            session.target_frame = due_idx;
-            due_idx
-        };
-        self.request_frame_internal(next_target)
-    }
-
-    fn request_frame_internal(&mut self, target_index: usize) -> Option<WorkerAction> {
-        let AppPhase::Ready {
-            generation_id,
-            session,
-        } = &mut self.phase
-        else {
-            return None;
-        };
-
-        if let Some(cached) = session.cache.get(target_index) {
-            session.displayed_frame = target_index;
-            session.current_frame = Some(cached);
-            session.pending_target = None;
-            return None;
-        }
-
-        if session.in_flight {
-            session.pending_target = Some(target_index);
-            return None;
-        }
-
-        session.in_flight = true;
-        let keyframe_index = session.index.nearest_keyframe_at_or_before(target_index);
-        Some(WorkerAction::DecodeTarget {
-            generation_id: *generation_id,
-            keyframe_index,
-            target_index,
-            cancel_token: self.cancel_token.clone(),
-        })
-    }
 }
 
 #[cfg(test)]
@@ -882,6 +618,7 @@ mod tests {
             rotation_degrees: 0,
             codec_name: "h264".to_string(),
             pixel_format: "yuv420p".to_string(),
+            is_hdr: false,
             avg_frame_rate: Rational::new(30, 1),
             r_frame_rate: Rational::new(30, 1),
         }
@@ -923,7 +660,7 @@ mod tests {
             BgEvent::LoadComplete {
                 generation_id: gen_id,
                 metadata: Box::new(sample_meta()),
-                index: Box::new(sample_index(count)),
+                index: Arc::new(sample_index(count)),
                 frame0: frame(0, 64),
             },
             200,
@@ -1016,6 +753,11 @@ mod tests {
         let actions = state.tick(MIN_SPLASH_MS + TRANSITION_MS);
         assert_eq!(actions.len(), 1);
         assert!(matches!(state.phase, AppPhase::LoadingVideo { .. }));
+        assert!(state.needs_repaint());
+        assert_eq!(
+            state.next_repaint_delay_ms(MIN_SPLASH_MS + TRANSITION_MS),
+            Some(16)
+        );
         let token = state.cancel_token.clone();
         state.cancel_current();
         assert!(token.load(Ordering::Acquire));
@@ -1087,7 +829,7 @@ mod tests {
             BgEvent::LoadComplete {
                 generation_id: gen_id,
                 metadata: Box::new(sample_meta()),
-                index: Box::new(sample_index(5)),
+                index: Arc::new(sample_index(5)),
                 frame0: frame(0, 64),
             },
             MIN_SPLASH_MS + 50,
@@ -1161,7 +903,7 @@ mod tests {
             BgEvent::LoadComplete {
                 generation_id: gen_id,
                 metadata: Box::new(sample_meta()),
-                index: Box::new(index),
+                index: Arc::new(index),
                 frame0: frame(0, 64),
             },
             30,
