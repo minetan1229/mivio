@@ -23,6 +23,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Verify release tag matches Cargo.toml workspace version
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          CARGO_VER=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          if [ "$TAG" != "v$CARGO_VER" ]; then
+            echo "Release tag '$TAG' does not match Cargo.toml workspace version 'v$CARGO_VER'" >&2
+            exit 1
+          fi
       - name: Verify guardrail and comment checker unit tests
         run: python3 -m unittest discover -s tools -p "test_*.py" -v
       - name: Enforce zero code comments
@@ -99,79 +107,7 @@ jobs:
       - name: Stage Windows portable ZIP, smoke-check, FFmpeg source, and SHA256SUMS
         shell: pwsh
         run: |
-          $stage = Join-Path $env:RUNNER_TEMP "mivio-windows-x64"
-          $licensesDir = Join-Path $stage "licenses"
-          $distDir = Join-Path $PWD "dist"
-          New-Item -ItemType Directory -Path $licensesDir -Force | Out-Null
-          New-Item -ItemType Directory -Path $distDir -Force | Out-Null
-
-          Copy-Item "target\release\mivio.exe" $stage
-          Copy-Item "LICENSE" $stage
-          Copy-Item "THIRD_PARTY_NOTICES" $stage
-          Copy-Item "licenses\*" $licensesDir -Recurse -Force
-
-          $btbnLicense = Join-Path $env:FFMPEG_DIR "LICENSE.txt"
-          if (Test-Path $btbnLicense) {
-            Copy-Item $btbnLicense (Join-Path $licensesDir "FFMPEG_BTBN_LICENSE.txt")
-          }
-          ffmpeg -version | Out-File -FilePath (Join-Path $licensesDir "FFMPEG_BUILD_INFO.txt") -Encoding utf8
-          cargo about generate --config about.toml --target x86_64-pc-windows-msvc about.hbs -o (Join-Path $licensesDir "THIRD_PARTY_RUST_LICENSES.txt")
-          if (-not (Test-Path (Join-Path $licensesDir "THIRD_PARTY_RUST_LICENSES.txt"))) {
-            throw "Generated Rust third-party license notice file is missing"
-          }
-
-          $dllPatterns = @("avformat-*.dll", "avcodec-*.dll", "avutil-*.dll", "swscale-*.dll", "swresample-*.dll")
-          foreach ($pattern in $dllPatterns) {
-            $matches = Get-ChildItem -Path (Join-Path $env:FFMPEG_DIR "bin") -Filter $pattern
-            if ($matches.Count -eq 0) {
-              throw "Required FFmpeg DLL not found: $pattern"
-            }
-            Copy-Item $matches.FullName $stage
-          }
-
-          $zipOut = Join-Path $distDir "mivio-windows-x64.zip"
-          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zipOut -Force
-          if (-not (Test-Path $zipOut) -or (Get-Item $zipOut).Length -le 0) {
-            throw "Portable ZIP archive was not created cleanly"
-          }
-
-          $smokeDir = Join-Path $env:RUNNER_TEMP "mivio-release-smoke-clean"
-          if (Test-Path $smokeDir) { Remove-Item $smokeDir -Recurse -Force }
-          Expand-Archive -Path $zipOut -DestinationPath $smokeDir -Force
-          $ffmpegBin = Join-Path $env:FFMPEG_DIR "bin"
-          $cleanPath = ($env:PATH -split ';' | Where-Object { $_ -and ($_ -ne $ffmpegBin) }) -join ';'
-          $psi = New-Object System.Diagnostics.ProcessStartInfo
-          $psi.FileName = Join-Path $smokeDir "mivio.exe"
-          $psi.Arguments = "--check-ffmpeg"
-          $psi.WorkingDirectory = $smokeDir
-          $psi.UseShellExecute = $false
-          $psi.RedirectStandardOutput = $true
-          $psi.RedirectStandardError = $true
-          $psi.EnvironmentVariables["PATH"] = $cleanPath
-          $proc = [System.Diagnostics.Process]::Start($psi)
-          $stdout = $proc.StandardOutput.ReadToEnd()
-          $stderr = $proc.StandardError.ReadToEnd()
-          $proc.WaitForExit()
-          if ($proc.ExitCode -ne 0) {
-            throw "Clean-environment release smoke check failed (exit $($proc.ExitCode)): $stderr"
-          }
-          Write-Host "Clean-environment release smoke check passed: $stdout"
-
-          $ffmpegSrcName = "ffmpeg-$($env:FFMPEG_COMMIT)-source.tar.gz"
-          $ffmpegSrcOut = Join-Path $distDir $ffmpegSrcName
-          Invoke-WebRequest -Uri "https://github.com/FFmpeg/FFmpeg/archive/$($env:FFMPEG_COMMIT).tar.gz" -OutFile $ffmpegSrcOut
-          if (-not (Test-Path $ffmpegSrcOut) -or (Get-Item $ffmpegSrcOut).Length -le 0) {
-            throw "FFmpeg corresponding source archive was not downloaded cleanly"
-          }
-
-          $zipHash = (Get-FileHash -Path $zipOut -Algorithm SHA256).Hash.ToLowerInvariant()
-          $srcHash = (Get-FileHash -Path $ffmpegSrcOut -Algorithm SHA256).Hash.ToLowerInvariant()
-          @(
-            "$zipHash  mivio-windows-x64.zip"
-            "$srcHash  $ffmpegSrcName"
-          ) | Out-File -FilePath (Join-Path $distDir "SHA256SUMS.txt") -Encoding ascii
-
-          Get-ChildItem $distDir
+          pwsh -File tools/package_windows.ps1 -FfmpegDir "$env:FFMPEG_DIR" -RunnerTemp "$env:RUNNER_TEMP" -SmokeDirName "mivio-release-smoke-clean" -FfmpegCommit "$env:FFMPEG_COMMIT"
       - name: Publish GitHub Release
         shell: pwsh
         run: |
