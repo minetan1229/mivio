@@ -19,6 +19,7 @@ pub struct VideoMetadata {
     pub pixel_format: String,
     pub avg_frame_rate: Option<Rational>,
     pub r_frame_rate: Option<Rational>,
+    pub is_hdr: bool,
 }
 
 impl VideoMetadata {

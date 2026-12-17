@@ -640,3 +640,31 @@ fn oracle_rotation_quadrant_orientation_corrupt_and_cancel() {
     let scan_res = d_cancel.scan_index(&cancelled, &mut |_, _| {});
     assert!(matches!(scan_res, Err(DecodeError::Cancelled)));
 }
+
+#[test]
+fn oracle_long_gop_sequential_forward_avoids_repeated_seeks() {
+    let dir = TempDirGuard::new("long_gop_seq");
+    let video = dir.file("long_gop_seq.mp4");
+    generate_oracle_video(
+        &video,
+        40,
+        &[
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "60", "-bf", "2", "-crf", "12",
+        ],
+    );
+
+    let cancel = AtomicBool::new(false);
+    let mut decoder = FfmpegDecoder::open(&video).unwrap();
+    let (_meta, index) = decoder.scan_index(&cancel, &mut |_, _| {}).unwrap();
+    assert_eq!(index.len(), 40);
+
+    for i in 0..40 {
+        let f = decode_single_index(&mut decoder, &index, i);
+        assert_eq!(decode_oracle_rgba_frame(&f.rgba, f.width, f.height), i);
+    }
+    assert!(
+        decoder.seek_count() <= 1,
+        "expected at most 1 seek for sequential forward decode, got {}",
+        decoder.seek_count()
+    );
+}

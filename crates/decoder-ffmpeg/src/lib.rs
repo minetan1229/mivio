@@ -5,10 +5,11 @@ pub mod rotate;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::fs::File;
 use std::io::ErrorKind as IoErrorKind;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use mivio_core::cache::{DecodedFrame, DEFAULT_CACHE_BUDGET_BYTES};
+use mivio_core::cache::DecodedFrame;
 use mivio_core::index::{FrameIndexTable, PictureType, RawPacketMeta};
 use mivio_core::ports::{DecodeError, FrameDecoder, VideoMetadata};
 use mivio_core::time::Rational;
@@ -18,6 +19,9 @@ use crate::rotate::rotate_rgba_upright;
 const SEEK_MODE_KEYFRAME: i32 = 0;
 const SEEK_MODE_FILE: i32 = 1;
 const SEEK_MODE_BYTE_START: i32 = 2;
+const DEFAULT_DECODE_BUFFER_BYTES: usize = 128 * 1024 * 1024;
+const MAX_CONTINUE_FORWARD_GAP: usize = 64;
+const WINDOWS_MAX_PATH_WITHOUT_PREFIX: usize = 259;
 
 #[repr(C)]
 struct MivioHandle {
@@ -51,6 +55,7 @@ struct MivioStreamInfo {
     avg_fps_den: i32,
     r_fps_num: i32,
     r_fps_den: i32,
+    is_hdr: u8,
     codec_name: [c_char; 64],
     pixel_format: [c_char; 64],
 }
@@ -85,6 +90,15 @@ extern "C" {
         cancel_ctx: *const c_void,
         frame_fn: MivioFrameFn,
         user_data: *mut c_void,
+        out_eof: *mut i32,
+    ) -> i32;
+    fn mivio_ff_decode_continue(
+        h: *mut MivioHandle,
+        cancel_fn: MivioCancelFn,
+        cancel_ctx: *const c_void,
+        frame_fn: MivioFrameFn,
+        user_data: *mut c_void,
+        out_eof: *mut i32,
     ) -> i32;
     fn mivio_ff_close(h: *mut MivioHandle);
 }
@@ -110,6 +124,9 @@ pub struct FfmpegDecoder {
     metadata: VideoMetadata,
     time_base: Rational,
     max_decode_buffer_bytes: usize,
+    last_decoded_index: Option<usize>,
+    stream_eof: bool,
+    seek_count: u64,
 }
 
 unsafe impl Send for FfmpegDecoder {}
@@ -201,13 +218,17 @@ impl FfmpegDecoder {
             pixel_format: c_buf_to_string(&info.pixel_format),
             avg_frame_rate: rational_from_i32(info.avg_fps_num, info.avg_fps_den),
             r_frame_rate: rational_from_i32(info.r_fps_num, info.r_fps_den),
+            is_hdr: info.is_hdr != 0,
         };
 
         Ok(Self {
             handle,
             metadata,
             time_base,
-            max_decode_buffer_bytes: DEFAULT_CACHE_BUDGET_BYTES,
+            max_decode_buffer_bytes: DEFAULT_DECODE_BUFFER_BYTES,
+            last_decoded_index: None,
+            stream_eof: false,
+            seek_count: 0,
         })
     }
 
@@ -217,6 +238,10 @@ impl FfmpegDecoder {
 
     pub fn set_max_decode_buffer_bytes(&mut self, bytes: usize) {
         self.max_decode_buffer_bytes = bytes;
+    }
+
+    pub fn seek_count(&self) -> u64 {
+        self.seek_count
     }
 }
 
@@ -228,13 +253,15 @@ extern "C" fn progress_trampoline(scanned: u64, progress: f64, user_data: *mut c
     if user_data.is_null() {
         return;
     }
-    let bridge = unsafe { &mut *(user_data as *mut ProgressBridge<'_>) };
-    let prog = if progress >= 0.0 {
-        Some(progress as f32)
-    } else {
-        None
-    };
-    (bridge.cb)(scanned, prog);
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let bridge = unsafe { &mut *(user_data as *mut ProgressBridge<'_>) };
+        let prog = if progress >= 0.0 {
+            Some(progress as f32)
+        } else {
+            None
+        };
+        (bridge.cb)(scanned, prog);
+    }));
 }
 
 struct DecodeCollector<'a> {
@@ -243,10 +270,12 @@ struct DecodeCollector<'a> {
     target_pts: i64,
     rotation_degrees: i32,
     next_cursor: usize,
+    allow_nopts_cursor: bool,
     collected: VecDeque<DecodedFrame>,
     collected_bytes: usize,
     max_buffer_bytes: usize,
     reached_target: bool,
+    last_matched: Option<usize>,
 }
 
 impl DecodeCollector<'_> {
@@ -279,49 +308,54 @@ extern "C" fn frame_trampoline(
     if user_data.is_null() || rgba_ptr.is_null() {
         return -1;
     }
-    let collector = unsafe { &mut *(user_data as *mut DecodeCollector<'_>) };
-    let raw_slice = unsafe { std::slice::from_raw_parts(rgba_ptr, rgba_len) };
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let collector = unsafe { &mut *(user_data as *mut DecodeCollector<'_>) };
+        let raw_slice = unsafe { std::slice::from_raw_parts(rgba_ptr, rgba_len) };
 
-    let matched_idx = if has_pts != 0 {
-        find_matching_index(collector.index, pts, collector.next_cursor)
-    } else if collector.next_cursor < collector.index.len() {
-        Some(collector.next_cursor)
-    } else {
-        None
-    };
+        let matched_idx = if has_pts != 0 {
+            find_matching_index(collector.index, pts, collector.next_cursor)
+        } else if collector.allow_nopts_cursor && collector.next_cursor < collector.index.len() {
+            Some(collector.next_cursor)
+        } else {
+            None
+        };
 
-    if let Some(frame_idx) = matched_idx {
-        collector.next_cursor = frame_idx + 1;
-        let is_target = frame_idx == collector.target_index;
-        let (final_w, final_h, rgba) =
-            rotate_rgba_upright(raw_slice, width, height, collector.rotation_degrees);
-        let entry_pts = collector
-            .index
-            .entry(frame_idx)
-            .map(|e| e.pts)
-            .unwrap_or(pts);
-        collector.push_bounded(
-            DecodedFrame {
-                index: frame_idx,
-                pts: entry_pts,
-                width: final_w,
-                height: final_h,
-                picture_type: decode_pict_type(pict_type),
-                rgba,
-            },
-            is_target,
-        );
-        if is_target {
-            collector.reached_target = true;
+        if let Some(frame_idx) = matched_idx {
+            collector.next_cursor = frame_idx + 1;
+            collector.allow_nopts_cursor = true;
+            collector.last_matched = Some(frame_idx);
+            let is_target = frame_idx == collector.target_index;
+            let (final_w, final_h, rgba) =
+                rotate_rgba_upright(raw_slice, width, height, collector.rotation_degrees);
+            let entry_pts = collector
+                .index
+                .entry(frame_idx)
+                .map(|e| e.pts)
+                .unwrap_or(pts);
+            collector.push_bounded(
+                DecodedFrame {
+                    index: frame_idx,
+                    pts: entry_pts,
+                    width: final_w,
+                    height: final_h,
+                    picture_type: decode_pict_type(pict_type),
+                    rgba,
+                },
+                is_target,
+            );
+            if is_target {
+                collector.reached_target = true;
+                return 1;
+            }
+            if frame_idx > collector.target_index {
+                return 1;
+            }
+        } else if has_pts != 0 && pts > collector.target_pts {
             return 1;
         }
-        if frame_idx > collector.target_index {
-            return 1;
-        }
-    } else if has_pts != 0 && pts > collector.target_pts {
-        return 1;
-    }
-    0
+        0
+    }));
+    res.unwrap_or(-1)
 }
 
 impl FrameDecoder for FfmpegDecoder {
@@ -330,6 +364,8 @@ impl FrameDecoder for FfmpegDecoder {
         cancel: &AtomicBool,
         on_progress: &mut dyn FnMut(u64, Option<f32>),
     ) -> Result<(VideoMetadata, FrameIndexTable), DecodeError> {
+        self.last_decoded_index = None;
+        self.stream_eof = false;
         let mut raw_ptr: *mut MivioPacketMeta = std::ptr::null_mut();
         let mut count: usize = 0;
         let mut bridge = ProgressBridge { cb: on_progress };
@@ -393,6 +429,52 @@ impl FrameDecoder for FfmpegDecoder {
             .entry(target_index)
             .ok_or_else(|| DecodeError::DecodeFailed("Target frame out of bounds".to_string()))?;
 
+        if !self.stream_eof {
+            if let Some(last_idx) = self.last_decoded_index {
+                let gap = target_index.saturating_sub(last_idx);
+                if target_index > last_idx && gap <= MAX_CONTINUE_FORWARD_GAP {
+                    if cancel.load(Ordering::Acquire) {
+                        return Err(DecodeError::Cancelled);
+                    }
+                    let mut collector = DecodeCollector {
+                        index,
+                        target_index,
+                        target_pts: target_entry.pts,
+                        rotation_degrees: self.metadata.rotation_degrees,
+                        next_cursor: last_idx + 1,
+                        allow_nopts_cursor: true,
+                        collected: VecDeque::new(),
+                        collected_bytes: 0,
+                        max_buffer_bytes: self.max_decode_buffer_bytes,
+                        reached_target: false,
+                        last_matched: None,
+                    };
+                    let mut hit_eof: i32 = 0;
+                    let cancel_ctx = (cancel as *const AtomicBool).cast::<c_void>();
+                    let rc = unsafe {
+                        mivio_ff_decode_continue(
+                            self.handle,
+                            cancel_trampoline,
+                            cancel_ctx,
+                            frame_trampoline,
+                            (&mut collector as *mut DecodeCollector<'_>).cast::<c_void>(),
+                            &mut hit_eof,
+                        )
+                    };
+                    if rc == -99 {
+                        self.last_decoded_index = None;
+                        return Err(DecodeError::Cancelled);
+                    }
+                    self.stream_eof = hit_eof != 0;
+                    if rc == 0 && collector.reached_target {
+                        self.last_decoded_index = collector.last_matched;
+                        return Ok(collector.collected.into_iter().collect());
+                    }
+                    self.last_decoded_index = None;
+                }
+            }
+        }
+
         let mut attempt_kf = keyframe_index.min(target_index);
         for attempt in 0..3 {
             if cancel.load(Ordering::Acquire) {
@@ -418,14 +500,18 @@ impl FrameDecoder for FfmpegDecoder {
                 target_index,
                 target_pts: target_entry.pts,
                 rotation_degrees: self.metadata.rotation_degrees,
-                next_cursor: 0,
+                next_cursor: attempt_kf,
+                allow_nopts_cursor: attempt_kf == 0,
                 collected: VecDeque::new(),
                 collected_bytes: 0,
                 max_buffer_bytes: self.max_decode_buffer_bytes,
                 reached_target: false,
+                last_matched: None,
             };
 
+            let mut hit_eof: i32 = 0;
             let cancel_ctx = (cancel as *const AtomicBool).cast::<c_void>();
+            self.seek_count += 1;
             let rc = unsafe {
                 mivio_ff_decode_from_seek(
                     self.handle,
@@ -435,23 +521,30 @@ impl FrameDecoder for FfmpegDecoder {
                     cancel_ctx,
                     frame_trampoline,
                     (&mut collector as *mut DecodeCollector<'_>).cast::<c_void>(),
+                    &mut hit_eof,
                 )
             };
 
             if rc == -99 {
+                self.last_decoded_index = None;
                 return Err(DecodeError::Cancelled);
             }
             if rc < 0 {
+                self.last_decoded_index = None;
                 return Err(DecodeError::DecodeFailed(format!(
                     "FFmpeg decode error code {rc}"
                 )));
             }
+            self.stream_eof = hit_eof != 0;
             if collector.reached_target {
+                self.last_decoded_index = collector.last_matched;
                 return Ok(collector.collected.into_iter().collect());
             }
             if attempt == 2 && !collector.collected.is_empty() {
+                self.last_decoded_index = collector.last_matched;
                 return Ok(collector.collected.into_iter().collect());
             }
+            self.last_decoded_index = None;
             attempt_kf = if attempt == 0 && attempt_kf > 0 {
                 index.nearest_keyframe_at_or_before(attempt_kf.saturating_sub(1))
             } else {
@@ -518,15 +611,27 @@ extern "C" fn cancel_trampoline(cancel_ctx: *const c_void) -> i32 {
     if cancel_ctx.is_null() {
         return 0;
     }
-    let flag = unsafe { &*(cancel_ctx.cast::<AtomicBool>()) };
-    i32::from(flag.load(Ordering::Acquire))
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let flag = unsafe { &*(cancel_ctx.cast::<AtomicBool>()) };
+        i32::from(flag.load(Ordering::Acquire))
+    }));
+    res.unwrap_or(1)
 }
 
 pub fn strip_windows_verbatim_prefix(path: &str) -> Cow<'_, str> {
     if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
-        Cow::Owned(format!(r"\\{rest}"))
+        let candidate = format!(r"\\{rest}");
+        if candidate.chars().count() <= WINDOWS_MAX_PATH_WITHOUT_PREFIX {
+            Cow::Owned(candidate)
+        } else {
+            Cow::Borrowed(path)
+        }
     } else if let Some(rest) = path.strip_prefix(r"\\?\") {
-        Cow::Borrowed(rest)
+        if rest.chars().count() <= WINDOWS_MAX_PATH_WITHOUT_PREFIX {
+            Cow::Borrowed(rest)
+        } else {
+            Cow::Borrowed(path)
+        }
     } else {
         Cow::Borrowed(path)
     }
@@ -537,7 +642,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strips_windows_verbatim_prefix_cleanly() {
+    fn strips_windows_verbatim_prefix_cleanly_and_preserves_long_paths() {
         assert_eq!(
             strip_windows_verbatim_prefix(r"\\?\C:\videos\clip.mp4").as_ref(),
             r"C:\videos\clip.mp4"
@@ -549,6 +654,11 @@ mod tests {
         assert_eq!(
             strip_windows_verbatim_prefix("/tmp/a.mp4").as_ref(),
             "/tmp/a.mp4"
+        );
+        let long_path = format!(r"\\?\C:\{}\clip.mp4", "a".repeat(260));
+        assert_eq!(
+            strip_windows_verbatim_prefix(&long_path).as_ref(),
+            long_path.as_str()
         );
     }
 
@@ -594,10 +704,12 @@ mod tests {
             target_pts: 132,
             rotation_degrees: 0,
             next_cursor: 0,
+            allow_nopts_cursor: true,
             collected: VecDeque::new(),
             collected_bytes: 0,
             max_buffer_bytes: 128,
             reached_target: false,
+            last_matched: None,
         };
         for i in 0..5 {
             collector.push_bounded(

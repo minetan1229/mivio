@@ -98,7 +98,7 @@ impl FrameIndexTable {
 
         let mut resolved: Vec<(i64, usize, RawPacketMeta)> = Vec::with_capacity(packets.len());
         let mut last_pts: Option<i64> = None;
-        let mut last_duration: i64 = 1;
+        let mut last_duration: i64 = infer_initial_duration(packets);
 
         for (order, pkt) in packets.iter().copied().enumerate() {
             let pts = pkt.pts.or(pkt.dts).unwrap_or_else(|| match last_pts {
@@ -238,6 +238,25 @@ impl FrameIndexTable {
         }
         0
     }
+}
+
+fn infer_initial_duration(packets: &[RawPacketMeta]) -> i64 {
+    if let Some(dur) = packets.iter().filter_map(|p| p.duration).find(|&d| d > 0) {
+        return dur;
+    }
+    let mut prev: Option<i64> = None;
+    for pkt in packets {
+        if let Some(ts) = pkt.pts.or(pkt.dts) {
+            if let Some(p) = prev {
+                let diff = ts.saturating_sub(p);
+                if diff > 0 {
+                    return diff;
+                }
+            }
+            prev = Some(ts);
+        }
+    }
+    1
 }
 
 fn classify_stream_rate(deltas: &[i64]) -> (Option<i64>, StreamRateKind, i128) {
@@ -413,5 +432,48 @@ mod tests {
         assert_eq!(table.entry(2).unwrap().anomalies, vec![AnomalyFlag::Dup]);
         assert_eq!(table.entry(3).unwrap().anomalies, vec![AnomalyFlag::Vfr]);
         assert_eq!(table.entry(4).unwrap().anomalies, vec![AnomalyFlag::Vfr]);
+    }
+
+    #[test]
+    fn infers_initial_duration_when_leading_packets_lack_pts_and_duration() {
+        let tb = Rational::new(1, 1000).unwrap();
+        let packets = vec![
+            RawPacketMeta {
+                pts: None,
+                dts: None,
+                duration: None,
+                is_keyframe: true,
+                pkt_pos: Some(0),
+                pkt_size: 100,
+            },
+            RawPacketMeta {
+                pts: None,
+                dts: None,
+                duration: None,
+                is_keyframe: false,
+                pkt_pos: Some(100),
+                pkt_size: 100,
+            },
+            RawPacketMeta {
+                pts: Some(66),
+                dts: Some(66),
+                duration: Some(33),
+                is_keyframe: false,
+                pkt_pos: Some(200),
+                pkt_size: 100,
+            },
+            RawPacketMeta {
+                pts: Some(99),
+                dts: Some(99),
+                duration: Some(33),
+                is_keyframe: false,
+                pkt_pos: Some(300),
+                pkt_size: 100,
+            },
+        ];
+        let table = FrameIndexTable::from_packets(tb, &packets).unwrap();
+        let pts_seq: Vec<i64> = table.entries().iter().map(|e| e.pts).collect();
+        assert_eq!(pts_seq, vec![0, 33, 66, 99]);
+        assert_eq!(table.dup_count(), 0);
     }
 }

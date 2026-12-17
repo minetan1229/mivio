@@ -43,6 +43,7 @@ pub struct FrameCache {
     entries: HashMap<usize, CacheNode>,
     head: Option<usize>,
     tail: Option<usize>,
+    revision: u64,
 }
 
 impl FrameCache {
@@ -53,6 +54,7 @@ impl FrameCache {
             entries: HashMap::new(),
             head: None,
             tail: None,
+            revision: 0,
         }
     }
 
@@ -66,6 +68,10 @@ impl FrameCache {
 
     pub const fn used_bytes(&self) -> usize {
         self.used_bytes
+    }
+
+    pub const fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn len(&self) -> usize {
@@ -127,6 +133,7 @@ impl FrameCache {
                 next: None,
             },
         );
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 
@@ -135,6 +142,7 @@ impl FrameCache {
         self.head = None;
         self.tail = None;
         self.used_bytes = 0;
+        self.revision = self.revision.wrapping_add(1);
     }
 
     fn move_to_tail(&mut self, key: usize) {

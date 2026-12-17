@@ -11,6 +11,24 @@
 #include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
 
+typedef enum {
+    MIVIO_OK = 0,
+    MIVIO_ERR_INVALID_ARG = -1,
+    MIVIO_ERR_ALLOC = -2,
+    MIVIO_ERR_OPEN_INPUT = -3,
+    MIVIO_ERR_FIND_STREAM = -4,
+    MIVIO_ERR_NO_VIDEO = -5,
+    MIVIO_ERR_NO_DECODER = -6,
+    MIVIO_ERR_CODEC_PARAMS = -7,
+    MIVIO_ERR_CODEC_OPEN = -8,
+    MIVIO_ERR_READ_FAILED = -9,
+    MIVIO_ERR_SWS_INIT = -10,
+    MIVIO_ERR_FRAME_TOO_LARGE = -11,
+    MIVIO_ERR_SEEK_FAILED = -12,
+    MIVIO_ERR_PACKET_LIMIT = -13,
+    MIVIO_ERR_CANCELLED = -99
+} MivioStatus;
+
 typedef struct {
     int64_t pts;
     int64_t dts;
@@ -35,6 +53,7 @@ typedef struct {
     int32_t avg_fps_den;
     int32_t r_fps_num;
     int32_t r_fps_den;
+    uint8_t is_hdr;
     char codec_name[64];
     char pixel_format[64];
 } MivioStreamInfo;
@@ -49,6 +68,7 @@ typedef struct {
     int sws_fmt;
     int sws_cs;
     int sws_range;
+    int flushed;
     int32_t (*cancel_fn)(const void *);
     const void *cancel_ctx;
 } MivioHandle;
@@ -65,6 +85,8 @@ typedef int32_t (*MivioFrameFn)(
     size_t rgba_len,
     void *user_data
 );
+
+static const size_t MIVIO_MAX_PACKETS = 5000000;
 
 static int is_cancelled(const MivioHandle *h) {
     if (h != NULL && h->cancel_fn != NULL && h->cancel_fn(h->cancel_ctx) != 0) {
@@ -137,16 +159,27 @@ static int32_t extract_rotation_degrees(const AVStream *stream) {
     return 0;
 }
 
+static uint8_t detect_is_hdr(const AVStream *stream) {
+    if (stream == NULL || stream->codecpar == NULL) {
+        return 0;
+    }
+    enum AVColorTransferCharacteristic trc = stream->codecpar->color_trc;
+    if (trc == AVCOL_TRC_SMPTE2084 || trc == AVCOL_TRC_ARIB_STD_B67) {
+        return 1;
+    }
+    return 0;
+}
+
 int32_t mivio_ff_open(const char *path, MivioHandle **out_handle, MivioStreamInfo *out_info) {
     if (path == NULL || out_handle == NULL || out_info == NULL) {
-        return -1;
+        return MIVIO_ERR_INVALID_ARG;
     }
     *out_handle = NULL;
     memset(out_info, 0, sizeof(*out_info));
 
     MivioHandle *h = (MivioHandle *)calloc(1, sizeof(MivioHandle));
     if (h == NULL) {
-        return -2;
+        return MIVIO_ERR_ALLOC;
     }
     h->video_stream_index = -1;
     h->sws_fmt = -1;
@@ -156,7 +189,7 @@ int32_t mivio_ff_open(const char *path, MivioHandle **out_handle, MivioStreamInf
     h->fmt_ctx = avformat_alloc_context();
     if (h->fmt_ctx == NULL) {
         free(h);
-        return -2;
+        return MIVIO_ERR_ALLOC;
     }
     h->fmt_ctx->interrupt_callback.callback = interrupt_cb;
     h->fmt_ctx->interrupt_callback.opaque = h;
@@ -164,12 +197,12 @@ int32_t mivio_ff_open(const char *path, MivioHandle **out_handle, MivioStreamInf
     if (avformat_open_input(&h->fmt_ctx, path, NULL, NULL) < 0) {
         avformat_free_context(h->fmt_ctx);
         free(h);
-        return -3;
+        return MIVIO_ERR_OPEN_INPUT;
     }
     if (avformat_find_stream_info(h->fmt_ctx, NULL) < 0) {
         avformat_close_input(&h->fmt_ctx);
         free(h);
-        return -4;
+        return MIVIO_ERR_FIND_STREAM;
     }
 
     int chosen = -1;
@@ -188,7 +221,7 @@ int32_t mivio_ff_open(const char *path, MivioHandle **out_handle, MivioStreamInf
     if (chosen < 0) {
         avformat_close_input(&h->fmt_ctx);
         free(h);
-        return -5;
+        return MIVIO_ERR_NO_VIDEO;
     }
 
     h->video_stream_index = chosen;
@@ -197,27 +230,27 @@ int32_t mivio_ff_open(const char *path, MivioHandle **out_handle, MivioStreamInf
     if (codec == NULL) {
         avformat_close_input(&h->fmt_ctx);
         free(h);
-        return -6;
+        return MIVIO_ERR_NO_DECODER;
     }
 
     h->codec_ctx = avcodec_alloc_context3(codec);
     if (h->codec_ctx == NULL) {
         avformat_close_input(&h->fmt_ctx);
         free(h);
-        return -2;
+        return MIVIO_ERR_ALLOC;
     }
     if (avcodec_parameters_to_context(h->codec_ctx, st->codecpar) < 0) {
         avcodec_free_context(&h->codec_ctx);
         avformat_close_input(&h->fmt_ctx);
         free(h);
-        return -7;
+        return MIVIO_ERR_CODEC_PARAMS;
     }
     h->codec_ctx->thread_count = 1;
     if (avcodec_open2(h->codec_ctx, codec, NULL) < 0) {
         avcodec_free_context(&h->codec_ctx);
         avformat_close_input(&h->fmt_ctx);
         free(h);
-        return -8;
+        return MIVIO_ERR_CODEC_OPEN;
     }
 
     out_info->width = (uint32_t)(h->codec_ctx->width > 0 ? h->codec_ctx->width : 0);
@@ -233,6 +266,7 @@ int32_t mivio_ff_open(const char *path, MivioHandle **out_handle, MivioStreamInf
     out_info->avg_fps_den = st->avg_frame_rate.den;
     out_info->r_fps_num = st->r_frame_rate.num;
     out_info->r_fps_den = st->r_frame_rate.den;
+    out_info->is_hdr = detect_is_hdr(st);
 
     if (codec->name != NULL) {
         strncpy(out_info->codec_name, codec->name, sizeof(out_info->codec_name) - 1);
@@ -243,7 +277,7 @@ int32_t mivio_ff_open(const char *path, MivioHandle **out_handle, MivioStreamInf
     }
 
     *out_handle = h;
-    return 0;
+    return MIVIO_OK;
 }
 
 int32_t mivio_ff_scan_packets(
@@ -256,7 +290,7 @@ int32_t mivio_ff_scan_packets(
     size_t *out_count
 ) {
     if (h == NULL || out_packets == NULL || out_count == NULL) {
-        return -1;
+        return MIVIO_ERR_INVALID_ARG;
     }
     *out_packets = NULL;
     *out_count = 0;
@@ -266,8 +300,8 @@ int32_t mivio_ff_scan_packets(
     AVPacket *pkt = av_packet_alloc();
     if (pkt == NULL) {
         h->cancel_fn = NULL;
-    h->cancel_ctx = NULL;
-        return -2;
+        h->cancel_ctx = NULL;
+        return MIVIO_ERR_ALLOC;
     }
 
     int64_t file_size = -1;
@@ -282,36 +316,42 @@ int32_t mivio_ff_scan_packets(
         av_packet_free(&pkt);
         h->cancel_fn = NULL;
         h->cancel_ctx = NULL;
-        return -2;
+        return MIVIO_ERR_ALLOC;
     }
 
-    int32_t status = 0;
+    int32_t status = MIVIO_OK;
     while (1) {
         if (is_cancelled(h)) {
-            status = -99;
+            status = MIVIO_ERR_CANCELLED;
             break;
         }
         int ret = av_read_frame(h->fmt_ctx, pkt);
         if (ret < 0) {
             if (is_cancelled(h)) {
-                status = -99;
+                status = MIVIO_ERR_CANCELLED;
             } else if (ret != AVERROR_EOF) {
-                status = -9;
+                status = MIVIO_ERR_READ_FAILED;
             }
             break;
         }
-        if (pkt->stream_index == h->video_stream_index) {
+        if (pkt->stream_index == h->video_stream_index &&
+            (pkt->flags & AV_PKT_FLAG_DISCARD) == 0) {
+            if (len >= MIVIO_MAX_PACKETS) {
+                av_packet_unref(pkt);
+                status = MIVIO_ERR_PACKET_LIMIT;
+                break;
+            }
             if (len == cap) {
                 if (cap > SIZE_MAX / 2 / sizeof(MivioPacketMeta)) {
                     av_packet_unref(pkt);
-                    status = -2;
+                    status = MIVIO_ERR_ALLOC;
                     break;
                 }
                 size_t new_cap = cap * 2;
                 MivioPacketMeta *grown = (MivioPacketMeta *)realloc(buf, new_cap * sizeof(MivioPacketMeta));
                 if (grown == NULL) {
                     av_packet_unref(pkt);
-                    status = -2;
+                    status = MIVIO_ERR_ALLOC;
                     break;
                 }
                 buf = grown;
@@ -347,14 +387,14 @@ int32_t mivio_ff_scan_packets(
     h->cancel_fn = NULL;
     h->cancel_ctx = NULL;
 
-    if (status != 0) {
+    if (status != MIVIO_OK) {
         free(buf);
         return status;
     }
 
     *out_packets = buf;
     *out_count = len;
-    return 0;
+    return MIVIO_OK;
 }
 
 void mivio_ff_free_packets(MivioPacketMeta *packets) {
@@ -410,11 +450,11 @@ static int32_t emit_converted_frame(
     int h_px = frame->height;
     int fmt = frame->format;
     if (w <= 0 || h_px <= 0) {
-        return 0;
+        return MIVIO_OK;
     }
     if (w > MIVIO_MAX_FRAME_DIM || h_px > MIVIO_MAX_FRAME_DIM ||
         (size_t)w * (size_t)h_px > MIVIO_MAX_FRAME_PIXELS) {
-        return -11;
+        return MIVIO_ERR_FRAME_TOO_LARGE;
     }
     int cs = resolve_sws_colorspace(frame->colorspace, h_px);
     int src_range = frame->color_range == AVCOL_RANGE_JPEG ? 1 : 0;
@@ -431,7 +471,7 @@ static int32_t emit_converted_frame(
             NULL, NULL, NULL
         );
         if (h->sws_ctx == NULL) {
-            return -10;
+            return MIVIO_ERR_SWS_INIT;
         }
         const int *inv_table = sws_getCoefficients(cs);
         const int *table = sws_getCoefficients(SWS_CS_DEFAULT);
@@ -446,7 +486,7 @@ static int32_t emit_converted_frame(
     uint8_t *dst_data[4] = {NULL, NULL, NULL, NULL};
     int dst_linesize[4] = {0, 0, 0, 0};
     if (av_image_alloc(dst_data, dst_linesize, w, h_px, AV_PIX_FMT_RGBA, 16) < 0) {
-        return -2;
+        return MIVIO_ERR_ALLOC;
     }
 
     sws_scale(
@@ -482,7 +522,7 @@ static int32_t emit_converted_frame(
     uint8_t *packed = (uint8_t *)malloc(total_bytes);
     if (packed == NULL) {
         av_freep(&dst_data[0]);
-        return -2;
+        return MIVIO_ERR_ALLOC;
     }
     for (int y = 0; y < h_px; y++) {
         memcpy(packed + (size_t)y * row_bytes, dst_data[0] + (size_t)y * (size_t)dst_linesize[0], row_bytes);
@@ -503,6 +543,115 @@ static int32_t emit_converted_frame(
     return cb_ret;
 }
 
+static int32_t drain_available_frames(
+    MivioHandle *h,
+    AVFrame *frame,
+    MivioFrameFn frame_fn,
+    void *user_data,
+    int *out_stop
+) {
+    while (!(*out_stop)) {
+        if (is_cancelled(h)) {
+            return MIVIO_ERR_CANCELLED;
+        }
+        int r = avcodec_receive_frame(h->codec_ctx, frame);
+        if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) {
+            return MIVIO_OK;
+        }
+        if (r < 0) {
+            return MIVIO_OK;
+        }
+        int32_t cb = emit_converted_frame(h, frame, frame_fn, user_data);
+        av_frame_unref(frame);
+        if (cb != 0) {
+            *out_stop = 1;
+            if (cb < 0) {
+                return cb;
+            }
+        }
+    }
+    return MIVIO_OK;
+}
+
+static int32_t decode_loop(
+    MivioHandle *h,
+    MivioFrameFn frame_fn,
+    void *user_data,
+    int32_t *out_eof
+) {
+    if (out_eof != NULL) {
+        *out_eof = 0;
+    }
+
+    AVPacket *pkt = av_packet_alloc();
+    AVFrame *frame = av_frame_alloc();
+    if (pkt == NULL || frame == NULL) {
+        av_packet_free(&pkt);
+        av_frame_free(&frame);
+        return MIVIO_ERR_ALLOC;
+    }
+
+    int32_t status = MIVIO_OK;
+    int stop = 0;
+    int hit_eof = 0;
+
+    status = drain_available_frames(h, frame, frame_fn, user_data, &stop);
+    if (h->flushed) {
+        if (status == MIVIO_OK && !stop && out_eof != NULL) {
+            *out_eof = 1;
+        }
+        av_packet_free(&pkt);
+        av_frame_free(&frame);
+        return status;
+    }
+
+    while (status == MIVIO_OK && !stop) {
+        if (is_cancelled(h)) {
+            status = MIVIO_ERR_CANCELLED;
+            break;
+        }
+        int ret = av_read_frame(h->fmt_ctx, pkt);
+        if (ret < 0) {
+            if (is_cancelled(h)) {
+                status = MIVIO_ERR_CANCELLED;
+            } else if (ret == AVERROR_EOF) {
+                hit_eof = 1;
+            } else {
+                status = MIVIO_ERR_READ_FAILED;
+            }
+            break;
+        }
+        if (pkt->stream_index == h->video_stream_index &&
+            (pkt->flags & AV_PKT_FLAG_DISCARD) == 0) {
+            while (status == MIVIO_OK && !stop) {
+                int sret = avcodec_send_packet(h->codec_ctx, pkt);
+                if (sret == AVERROR(EAGAIN)) {
+                    status = drain_available_frames(h, frame, frame_fn, user_data, &stop);
+                    continue;
+                }
+                if (sret >= 0) {
+                    status = drain_available_frames(h, frame, frame_fn, user_data, &stop);
+                }
+                break;
+            }
+        }
+        av_packet_unref(pkt);
+    }
+
+    if (status == MIVIO_OK && !stop && hit_eof) {
+        h->flushed = 1;
+        (void)avcodec_send_packet(h->codec_ctx, NULL);
+        status = drain_available_frames(h, frame, frame_fn, user_data, &stop);
+        if (status == MIVIO_OK && !stop && out_eof != NULL) {
+            *out_eof = 1;
+        }
+    }
+
+    av_packet_free(&pkt);
+    av_frame_free(&frame);
+    return status;
+}
+
 int32_t mivio_ff_decode_from_seek(
     MivioHandle *h,
     int64_t seek_pts,
@@ -510,10 +659,11 @@ int32_t mivio_ff_decode_from_seek(
     MivioCancelFn cancel_fn,
     const void *cancel_ctx,
     MivioFrameFn frame_fn,
-    void *user_data
+    void *user_data,
+    int32_t *out_eof
 ) {
     if (h == NULL || frame_fn == NULL) {
-        return -1;
+        return MIVIO_ERR_INVALID_ARG;
     }
     h->cancel_fn = cancel_fn;
     h->cancel_ctx = cancel_ctx;
@@ -531,84 +681,32 @@ int32_t mivio_ff_decode_from_seek(
         if (seek_ret < 0 && seek_to_start == MIVIO_SEEK_BYTE_START) {
             h->cancel_fn = NULL;
             h->cancel_ctx = NULL;
-            return -12;
+            return MIVIO_ERR_SEEK_FAILED;
         }
     }
     avcodec_flush_buffers(h->codec_ctx);
+    h->flushed = 0;
 
-    AVPacket *pkt = av_packet_alloc();
-    AVFrame *frame = av_frame_alloc();
-    if (pkt == NULL || frame == NULL) {
-        av_packet_free(&pkt);
-        av_frame_free(&frame);
-        h->cancel_fn = NULL;
+    int32_t status = decode_loop(h, frame_fn, user_data, out_eof);
+    h->cancel_fn = NULL;
     h->cancel_ctx = NULL;
-        return -2;
+    return status;
+}
+
+int32_t mivio_ff_decode_continue(
+    MivioHandle *h,
+    MivioCancelFn cancel_fn,
+    const void *cancel_ctx,
+    MivioFrameFn frame_fn,
+    void *user_data,
+    int32_t *out_eof
+) {
+    if (h == NULL || frame_fn == NULL) {
+        return MIVIO_ERR_INVALID_ARG;
     }
-
-    int32_t status = 0;
-    int stop = 0;
-
-    while (!stop) {
-        if (is_cancelled(h)) {
-            status = -99;
-            break;
-        }
-        int ret = av_read_frame(h->fmt_ctx, pkt);
-        if (ret < 0) {
-            if (is_cancelled(h)) {
-                status = -99;
-            }
-            break;
-        }
-        if (pkt->stream_index == h->video_stream_index) {
-            if (avcodec_send_packet(h->codec_ctx, pkt) >= 0) {
-                while (!stop) {
-                    int r = avcodec_receive_frame(h->codec_ctx, frame);
-                    if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) {
-                        break;
-                    }
-                    if (r < 0) {
-                        break;
-                    }
-                    int32_t cb = emit_converted_frame(h, frame, frame_fn, user_data);
-                    av_frame_unref(frame);
-                    if (cb != 0) {
-                        if (cb < 0) {
-                            status = cb;
-                        }
-                        stop = 1;
-                    }
-                }
-            }
-        }
-        av_packet_unref(pkt);
-    }
-
-    if (status == 0 && !stop) {
-        avcodec_send_packet(h->codec_ctx, NULL);
-        while (!stop) {
-            if (is_cancelled(h)) {
-                status = -99;
-                break;
-            }
-            int r = avcodec_receive_frame(h->codec_ctx, frame);
-            if (r == AVERROR(EAGAIN) || r == AVERROR_EOF || r < 0) {
-                break;
-            }
-            int32_t cb = emit_converted_frame(h, frame, frame_fn, user_data);
-            av_frame_unref(frame);
-            if (cb != 0) {
-                if (cb < 0) {
-                    status = cb;
-                }
-                stop = 1;
-            }
-        }
-    }
-
-    av_packet_free(&pkt);
-    av_frame_free(&frame);
+    h->cancel_fn = cancel_fn;
+    h->cancel_ctx = cancel_ctx;
+    int32_t status = decode_loop(h, frame_fn, user_data, out_eof);
     h->cancel_fn = NULL;
     h->cancel_ctx = NULL;
     return status;

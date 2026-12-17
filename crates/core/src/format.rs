@@ -47,7 +47,9 @@ pub fn build_hud_readout(
         let t0_entry = table.entry(t0)?;
         let pts_diff = entry.pts.checked_sub(t0_entry.pts)?;
         let dt_rat = Rational::from_pts_delta(pts_diff, table.time_base())?;
-        let df = frame_index as i64 - t0 as i64;
+        let df = i128::try_from(frame_index)
+            .ok()?
+            .checked_sub(i128::try_from(t0).ok()?)?;
         Some((t0, df, dt_rat))
     }) {
         Some((t0, df, dt_rat)) => {
@@ -132,7 +134,9 @@ fn build_row_fields(
         let t0_entry = table.entry(t0)?;
         let pts_diff = entry.pts.checked_sub(t0_entry.pts)?;
         let dt_rat = Rational::from_pts_delta(pts_diff, table.time_base())?;
-        let df = frame_index as i64 - t0 as i64;
+        let df = i128::try_from(frame_index)
+            .ok()?
+            .checked_sub(i128::try_from(t0).ok()?)?;
         Some((t0, df, dt_rat))
     }) {
         Some((t0, df, dt_rat)) => (
@@ -158,7 +162,7 @@ fn build_row_fields(
         .join("|");
 
     Some([
-        file_name.to_string(),
+        neutralize_formula_prefix(file_name),
         frame_index.to_string(),
         table.len().to_string(),
         entry.pts.to_string(),
@@ -170,6 +174,14 @@ fn build_row_fields(
         dt_prev_ms,
         anomaly_str,
     ])
+}
+
+fn neutralize_formula_prefix(field: &str) -> String {
+    if field.starts_with(['=', '+', '-', '@']) {
+        format!("'{field}")
+    } else {
+        field.to_string()
+    }
 }
 
 fn sanitize_tsv_field(field: String) -> String {
@@ -239,5 +251,14 @@ mod tests {
         assert_eq!(hud3.delta_time_label, "Δt: +0.132 s");
         assert_eq!(hud3.dt_prev_label, "dt: 99 ms");
         assert_eq!(hud3.anomalies, vec![AnomalyFlag::Drop]);
+    }
+
+    #[test]
+    fn neutralizes_spreadsheet_formula_prefix_in_file_name() {
+        let table = sample_table();
+        let tsv = format_measurement_tsv("=cmd|' /C calc'!A0.mp4", &table, 0, None).unwrap();
+        assert!(tsv.starts_with("'=cmd|' /C calc'!A0.mp4	"));
+        let csv = format_measurement_csv("+1+1.mp4", &table, 0, None).unwrap();
+        assert!(csv.starts_with("'+1+1.mp4,"));
     }
 }

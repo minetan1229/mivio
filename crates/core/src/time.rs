@@ -85,7 +85,9 @@ pub fn format_timecode(seconds: Rational, precision: TimePrecision) -> String {
     };
     match precision {
         TimePrecision::Millis => {
-            let total_ms = clamped.scale_round_half_away(1_000).unwrap_or(0);
+            let Some(total_ms) = clamped.scale_round_half_away(1_000) else {
+                return "OVERFLOW".to_string();
+            };
             let ms = total_ms % 1_000;
             let total_s = total_ms / 1_000;
             let s = total_s % 60;
@@ -95,7 +97,9 @@ pub fn format_timecode(seconds: Rational, precision: TimePrecision) -> String {
             format!("{h:02}:{m:02}:{s:02}.{ms:03}")
         }
         TimePrecision::Micros => {
-            let total_us = clamped.scale_round_half_away(1_000_000).unwrap_or(0);
+            let Some(total_us) = clamped.scale_round_half_away(1_000_000) else {
+                return "OVERFLOW".to_string();
+            };
             let us = total_us % 1_000_000;
             let total_s = total_us / 1_000_000;
             let s = total_s % 60;
@@ -115,13 +119,17 @@ pub fn format_seconds_unsigned(seconds: Rational, precision: TimePrecision) -> S
     };
     match precision {
         TimePrecision::Millis => {
-            let total_ms = clamped.scale_round_half_away(1_000).unwrap_or(0);
+            let Some(total_ms) = clamped.scale_round_half_away(1_000) else {
+                return "OVERFLOW".to_string();
+            };
             let whole = total_ms / 1_000;
             let frac = total_ms % 1_000;
             format!("{whole}.{frac:03}")
         }
         TimePrecision::Micros => {
-            let total_us = clamped.scale_round_half_away(1_000_000).unwrap_or(0);
+            let Some(total_us) = clamped.scale_round_half_away(1_000_000) else {
+                return "OVERFLOW".to_string();
+            };
             let whole = total_us / 1_000_000;
             let frac = total_us % 1_000_000;
             format!("{whole}.{frac:06}")
@@ -132,7 +140,9 @@ pub fn format_seconds_unsigned(seconds: Rational, precision: TimePrecision) -> S
 pub fn format_seconds_signed(seconds: Rational, precision: TimePrecision) -> String {
     match precision {
         TimePrecision::Millis => {
-            let total_ms = seconds.scale_round_half_away(1_000).unwrap_or(0);
+            let Some(total_ms) = seconds.scale_round_half_away(1_000) else {
+                return "OVERFLOW".to_string();
+            };
             let sign = if total_ms < 0 { '-' } else { '+' };
             let abs_ms = total_ms.abs();
             let whole = abs_ms / 1_000;
@@ -140,7 +150,9 @@ pub fn format_seconds_signed(seconds: Rational, precision: TimePrecision) -> Str
             format!("{sign}{whole}.{frac:03}")
         }
         TimePrecision::Micros => {
-            let total_us = seconds.scale_round_half_away(1_000_000).unwrap_or(0);
+            let Some(total_us) = seconds.scale_round_half_away(1_000_000) else {
+                return "OVERFLOW".to_string();
+            };
             let sign = if total_us < 0 { '-' } else { '+' };
             let abs_us = total_us.abs();
             let whole = abs_us / 1_000_000;
@@ -153,11 +165,15 @@ pub fn format_seconds_signed(seconds: Rational, precision: TimePrecision) -> Str
 pub fn format_interval_ms(seconds: Rational, precision: TimePrecision) -> String {
     match precision {
         TimePrecision::Millis => {
-            let ms = seconds.scale_round_half_away(1_000).unwrap_or(0);
+            let Some(ms) = seconds.scale_round_half_away(1_000) else {
+                return "OVERFLOW".to_string();
+            };
             format!("{ms}")
         }
         TimePrecision::Micros => {
-            let total_us = seconds.scale_round_half_away(1_000_000).unwrap_or(0);
+            let Some(total_us) = seconds.scale_round_half_away(1_000_000) else {
+                return "OVERFLOW".to_string();
+            };
             let sign = if total_us < 0 { "-" } else { "" };
             let abs_us = total_us.abs();
             let whole_ms = abs_us / 1_000;
@@ -239,5 +255,20 @@ mod tests {
         assert_eq!(format_seconds_unsigned(t, prec), "3661.042");
         let dt = Rational::from_pts_delta(33, tb).unwrap();
         assert_eq!(format_interval_ms(dt, prec), "33");
+    }
+
+    #[test]
+    fn overflow_returns_explicit_marker_instead_of_zero() {
+        let huge = Rational::new(i128::MAX / 2, 1).unwrap();
+        assert_eq!(format_timecode(huge, TimePrecision::Micros), "OVERFLOW");
+        assert_eq!(
+            format_seconds_unsigned(huge, TimePrecision::Micros),
+            "OVERFLOW"
+        );
+        assert_eq!(
+            format_seconds_signed(huge, TimePrecision::Micros),
+            "OVERFLOW"
+        );
+        assert_eq!(format_interval_ms(huge, TimePrecision::Micros), "OVERFLOW");
     }
 }
