@@ -8,7 +8,7 @@ use mivio_app::ui::{MivioUi, ZoomMode};
 use mivio_core::cache::DecodedFrame;
 use mivio_core::index::{FrameIndexTable, PictureType, RawPacketMeta};
 use mivio_core::ports::{ClipboardPort, FileDialogPort, VideoMetadata};
-use mivio_core::state::{AppPhase, BgEvent, WorkerAction, MIN_SPLASH_MS, TRANSITION_MS};
+use mivio_core::state::{AppPhase, BgEvent, ErrorKind, WorkerAction, MIN_SPLASH_MS, TRANSITION_MS};
 use mivio_core::time::Rational;
 
 #[derive(Default)]
@@ -114,7 +114,7 @@ impl Harness {
             vec![BgEvent::LoadComplete {
                 generation_id: gen_id,
                 metadata: Box::new(sample_metadata()),
-                index: Box::new(sample_index(20)),
+                index: Arc::new(sample_index(20)),
                 frame0: make_frame(0),
             }],
         );
@@ -140,6 +140,7 @@ fn sample_metadata() -> VideoMetadata {
         rotation_degrees: 0,
         codec_name: "h264".to_string(),
         pixel_format: "yuv420p".to_string(),
+        is_hdr: false,
         avg_frame_rate: Rational::new(30, 1),
         r_frame_rate: Rational::new(30, 1),
     }
@@ -288,7 +289,7 @@ fn shortcuts_t0_zoom_clipboard_and_png_export_work_headlessly() {
     let out_png = std::env::temp_dir().join("mivio_headless_export_f000000.png");
     let _ = std::fs::remove_file(&out_png);
     h.dialog.png_to_save = Some(out_png.clone());
-    let _ = h.step(
+    let (_, save_actions) = h.step(
         800,
         [1280.0, 760.0],
         vec![key_event(Key::S, Modifiers::COMMAND)],
@@ -298,6 +299,11 @@ fn shortcuts_t0_zoom_clipboard_and_png_export_work_headlessly() {
         h.dialog.last_default_png_name.as_deref(),
         Some("clip_01_f000000.png")
     );
+    let Some(WorkerAction::SavePng { path, frame }) = save_actions.into_iter().next() else {
+        panic!("expected WorkerAction::SavePng");
+    };
+    assert_eq!(path, out_png);
+    mivio_app::adapters::save_frame_png(&path, &frame).expect("save_frame_png should succeed");
     assert!(out_png.exists());
     let _ = std::fs::remove_file(&out_png);
 }
@@ -458,7 +464,7 @@ fn dropped_file_during_boot_opens_after_transition_and_esc_cancels_loading() {
     });
 
     let _ = h.step(MIN_SPLASH_MS, [1280.0, 760.0], vec![], vec![]);
-    let (_, actions) = h.step(
+    let (out_loading, actions) = h.step(
         MIN_SPLASH_MS + TRANSITION_MS + 10,
         [1280.0, 760.0],
         vec![],
@@ -469,6 +475,14 @@ fn dropped_file_during_boot_opens_after_transition_and_esc_cancels_loading() {
         [WorkerAction::StartLoad { .. }]
     ));
     assert!(matches!(h.ui.state.phase, AppPhase::LoadingVideo { .. }));
+    assert!(h.ui.state.needs_repaint());
+    let loading_delay = out_loading
+        .viewport_output
+        .values()
+        .next()
+        .map(|v| v.repaint_delay)
+        .unwrap();
+    assert!(loading_delay <= Duration::from_millis(32));
 
     let _ = h.step(
         MIN_SPLASH_MS + TRANSITION_MS + 30,
@@ -477,6 +491,25 @@ fn dropped_file_during_boot_opens_after_transition_and_esc_cancels_loading() {
         vec![],
     );
     assert!(matches!(h.ui.state.phase, AppPhase::Idle));
+}
+
+#[test]
+fn ffmpeg_init_error_renders_unrecoverable_error_phase() {
+    let mut h = Harness::new(None);
+    let _ = h.step(
+        20,
+        [1280.0, 760.0],
+        vec![],
+        vec![BgEvent::FfmpegInitFailed("missing avcodec".to_string())],
+    );
+    assert!(matches!(
+        h.ui.state.phase,
+        AppPhase::Error {
+            kind: ErrorKind::FfmpegInit,
+            recoverable: false,
+            ..
+        }
+    ));
 }
 
 #[test]

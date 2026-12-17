@@ -161,6 +161,14 @@ impl MivioUi {
                 .monospace()
                 .small(),
             );
+            if meta.is_hdr {
+                ui.label(
+                    RichText::new("Color: HDR (SDR preview)")
+                        .monospace()
+                        .small()
+                        .color(theme::STATUS_WARN),
+                );
+            }
 
             ui.add_space(14.0);
             ui.label(
@@ -222,7 +230,7 @@ impl MivioUi {
             self.copy_current_image(clipboard);
         }
         if do_save_png {
-            self.export_current_png(dialog);
+            self.export_current_png(dialog, actions);
         }
         if do_open {
             self.trigger_open_dialog(dialog, actions);

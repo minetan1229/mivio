@@ -93,7 +93,7 @@ impl MivioUi {
 
         let ctrl_s = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::S));
         if ctrl_s {
-            self.export_current_png(dialog);
+            self.export_current_png(dialog, actions);
             return;
         }
 

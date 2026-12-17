@@ -5,31 +5,31 @@ use egui::{
     Vec2,
 };
 use mivio_core::ports::FileDialogPort;
-use mivio_core::state::{AppPhase, WorkerAction};
+use mivio_core::state::{AppPhase, ErrorKind, WorkerAction};
 
 use crate::theme;
 
 use super::{ghost_button_rich, MivioUi};
 
 impl MivioUi {
-    pub(super) fn render_boot_screen(&self, ctx: &egui::Context, alpha: f32) {
+    pub(super) fn render_boot_screen(&self, ctx: &egui::Context, alpha: f32, now_ms: u64) {
         egui::CentralPanel::default()
             .frame(Frame::none().fill(theme::BG_CANVAS))
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
-                self.paint_boot_visuals(ui.painter(), rect, alpha);
+                self.paint_boot_visuals(ui.painter(), rect, alpha, now_ms);
             });
     }
 
-    pub(super) fn render_boot_overlay(&self, ctx: &egui::Context, alpha: f32) {
+    pub(super) fn render_boot_overlay(&self, ctx: &egui::Context, alpha: f32, now_ms: u64) {
         let rect = ctx.screen_rect();
         let layer_id = egui::LayerId::new(Order::Foreground, egui::Id::new("mivio_boot_overlay"));
         let painter = ctx.layer_painter(layer_id);
         painter.rect_filled(rect, 0.0, theme::with_alpha(theme::BG_CANVAS, alpha));
-        self.paint_boot_visuals(&painter, rect, alpha);
+        self.paint_boot_visuals(&painter, rect, alpha, now_ms);
     }
 
-    fn paint_boot_visuals(&self, painter: &Painter, rect: Rect, alpha: f32) {
+    fn paint_boot_visuals(&self, painter: &Painter, rect: Rect, alpha: f32, now_ms: u64) {
         let center = rect.center();
         let wordmark_font = FontId::proportional(26.0);
         let wordmark_pos = Pos2::new(center.x - 6.0, center.y - 16.0);
@@ -54,24 +54,9 @@ impl MivioUi {
         );
 
         let (progress, status_text) = self.boot_progress_info();
-        let bar_width = 200.0;
-        let bar_height = 4.0;
-        let bar_rect = Rect::from_center_size(
-            Pos2::new(center.x, center.y + 14.0),
-            Vec2::new(bar_width, bar_height),
-        );
-        painter.rect_filled(
-            bar_rect,
-            Rounding::same(bar_height * 0.5),
-            theme::with_alpha(theme::BG_CONTROL, alpha),
-        );
-        let fill_w = (bar_width * progress.clamp(0.08, 1.0)).max(bar_height);
-        let fill_rect = Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, bar_height));
-        painter.rect_filled(
-            fill_rect,
-            Rounding::same(bar_height * 0.5),
-            theme::with_alpha(theme::ACCENT_PRIMARY, alpha),
-        );
+        let bar_rect =
+            Rect::from_center_size(Pos2::new(center.x, center.y + 14.0), Vec2::new(200.0, 4.0));
+        paint_progress_bar(painter, bar_rect, progress, alpha, now_ms);
 
         painter.text(
             Pos2::new(center.x, center.y + 34.0),
@@ -82,7 +67,7 @@ impl MivioUi {
         );
     }
 
-    fn boot_progress_info(&self) -> (f32, String) {
+    fn boot_progress_info(&self) -> (Option<f32>, String) {
         match &self.state.phase {
             AppPhase::Booting {
                 config_loaded,
@@ -94,11 +79,10 @@ impl MivioUi {
                 ..
             } => {
                 if cli_ready.is_some() {
-                    return (1.0, "Ready".to_string());
+                    return (Some(1.0), "Ready".to_string());
                 }
                 if let Some(phase) = cli_load_phase {
-                    let frac = cli_progress.unwrap_or(0.5);
-                    let pct = 0.5 + frac * 0.5;
+                    let pct = cli_progress.map(|frac| 0.5 + frac * 0.5);
                     let text = if *cli_scanned_packets > 0 {
                         format!("{} ({} frames)", phase.label(), cli_scanned_packets)
                     } else {
@@ -107,14 +91,14 @@ impl MivioUi {
                     return (pct, text);
                 }
                 match (*config_loaded, *ffmpeg_ready) {
-                    (false, false) => (0.2, "Starting up...".to_string()),
-                    (true, false) => (0.5, "Starting up...".to_string()),
-                    (false, true) => (0.7, "Starting up...".to_string()),
-                    (true, true) => (1.0, "Ready".to_string()),
+                    (false, false) => (Some(0.2), "Starting up...".to_string()),
+                    (true, false) => (Some(0.5), "Starting up...".to_string()),
+                    (false, true) => (Some(0.7), "Starting up...".to_string()),
+                    (true, true) => (Some(1.0), "Ready".to_string()),
                 }
             }
-            AppPhase::Transitioning { .. } => (1.0, "Ready".to_string()),
-            _ => (1.0, String::new()),
+            AppPhase::Transitioning { .. } => (Some(1.0), "Ready".to_string()),
+            _ => (Some(1.0), String::new()),
         }
     }
 
@@ -217,7 +201,7 @@ impl MivioUi {
         }
     }
 
-    pub(super) fn render_loading_state(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn render_loading_state(&mut self, ui: &mut egui::Ui, now_ms: u64) {
         let (file_label, phase_label, scanned, progress) = match &self.state.phase {
             AppPhase::LoadingVideo {
                 path,
@@ -254,24 +238,9 @@ impl MivioUi {
                                 .color(theme::TEXT_PRIMARY),
                         );
                         ui.add_space(12.0);
-                        let bar_h = 4.0;
                         let (bar_rect, _) =
-                            ui.allocate_exact_size(Vec2::new(240.0, bar_h), Sense::hover());
-                        ui.painter().rect_filled(
-                            bar_rect,
-                            Rounding::same(bar_h * 0.5),
-                            theme::BG_CONTROL,
-                        );
-                        let frac = progress.unwrap_or(0.35).clamp(0.08, 1.0);
-                        let fill = Rect::from_min_size(
-                            bar_rect.min,
-                            Vec2::new((bar_rect.width() * frac).max(bar_h), bar_h),
-                        );
-                        ui.painter().rect_filled(
-                            fill,
-                            Rounding::same(bar_h * 0.5),
-                            theme::ACCENT_PRIMARY,
-                        );
+                            ui.allocate_exact_size(Vec2::new(240.0, 4.0), Sense::hover());
+                        paint_progress_bar(ui.painter(), bar_rect, progress, 1.0, now_ms);
 
                         ui.add_space(10.0);
                         let detail = if scanned > 0 {
@@ -299,13 +268,20 @@ impl MivioUi {
         dialog: &mut dyn FileDialogPort,
         actions: &mut Vec<WorkerAction>,
     ) {
-        let (message, recoverable) = match &self.state.phase {
+        let (kind, message, recoverable) = match &self.state.phase {
             AppPhase::Error {
+                kind,
                 message,
                 recoverable,
                 ..
-            } => (message.clone(), *recoverable),
+            } => (kind.clone(), message.clone(), *recoverable),
             _ => return,
+        };
+
+        let heading = match kind {
+            ErrorKind::FfmpegInit => "FFmpeg initialization failed",
+            ErrorKind::LoadFailed => "Unable to open video",
+            ErrorKind::DecodeFailed => "Unable to decode frame",
         };
 
         let mut open_clicked = false;
@@ -321,7 +297,7 @@ impl MivioUi {
                     ui.set_max_width(420.0);
                     ui.vertical_centered(|ui| {
                         ui.label(
-                            RichText::new("Unable to open video")
+                            RichText::new(heading)
                                 .strong()
                                 .size(16.0)
                                 .color(theme::STATUS_ERR),
@@ -347,6 +323,41 @@ impl MivioUi {
             self.trigger_open_dialog(dialog, actions);
         } else if dismiss_clicked {
             self.state.cancel_current();
+        }
+    }
+}
+
+fn paint_progress_bar(
+    painter: &Painter,
+    bar_rect: Rect,
+    progress: Option<f32>,
+    alpha: f32,
+    now_ms: u64,
+) {
+    let bar_h = bar_rect.height();
+    let rounding = Rounding::same(bar_h * 0.5);
+    painter.rect_filled(
+        bar_rect,
+        rounding,
+        theme::with_alpha(theme::BG_CONTROL, alpha),
+    );
+    let accent = theme::with_alpha(theme::ACCENT_PRIMARY, alpha);
+    match progress {
+        Some(p) => {
+            let fill_w = (bar_rect.width() * p.clamp(0.08, 1.0)).max(bar_h);
+            let fill_rect = Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, bar_h));
+            painter.rect_filled(fill_rect, rounding, accent);
+        }
+        None => {
+            let pill_w = 56.0_f32.min(bar_rect.width() * 0.4);
+            let travel = (bar_rect.width() - pill_w).max(0.0);
+            let phase = ((now_ms % 1200) as f32) / 1200.0;
+            let eased = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
+            let fill_rect = Rect::from_min_size(
+                Pos2::new(bar_rect.left() + travel * eased, bar_rect.top()),
+                Vec2::new(pill_w, bar_h),
+            );
+            painter.rect_filled(fill_rect, rounding, accent);
         }
     }
 }

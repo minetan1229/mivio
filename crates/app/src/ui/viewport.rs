@@ -1,4 +1,4 @@
-use egui::{Align2, Color32, FontId, Painter, PointerButton, Pos2, Rect, Rounding, Sense, Vec2};
+use egui::{Color32, FontId, Painter, PointerButton, Pos2, Rect, Rounding, Sense, Vec2};
 use mivio_core::format::build_hud_readout;
 use mivio_core::state::{AppPhase, VideoSession};
 
@@ -114,25 +114,46 @@ impl MivioUi {
         };
 
         let mut lines = vec![
-            format!("{}   {}", hud.frame_position, hud.timecode),
-            format!(
-                "{}   {}   {}",
-                hud.t0_label, hud.delta_frames_label, hud.delta_time_label
+            (
+                format!("{}   {}", hud.frame_position, hud.timecode),
+                theme::TEXT_PRIMARY,
             ),
-            hud.dt_prev_label,
+            (
+                format!(
+                    "{}   {}   {}",
+                    hud.t0_label, hud.delta_frames_label, hud.delta_time_label
+                ),
+                theme::TEXT_SECONDARY,
+            ),
+            (hud.dt_prev_label, theme::TEXT_SECONDARY),
         ];
         if !hud.anomalies.is_empty() {
             let flags: Vec<&str> = hud.anomalies.iter().map(|a| a.as_str()).collect();
-            lines.push(format!("ANOMALY: {}", flags.join(" · ")));
+            lines.push((
+                format!("ANOMALY: {}", flags.join(" · ")),
+                theme::STATUS_WARN,
+            ));
         }
 
         let font = FontId::monospace(13.0);
-        let line_h = 18.0;
         let pad_x = 10.0;
         let pad_y = 6.0;
-        let max_chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(20);
-        let box_w = (max_chars as f32 * 8.0 + pad_x * 2.0).min(safe_rect.width());
-        let box_h = lines.len() as f32 * line_h + pad_y * 2.0;
+        let line_gap = 2.0;
+
+        let galleys: Vec<_> = lines
+            .into_iter()
+            .map(|(text, color)| (painter.layout_no_wrap(text, font.clone(), color), color))
+            .collect();
+
+        let max_text_w = galleys
+            .iter()
+            .map(|(g, _)| g.size().x)
+            .fold(0.0_f32, f32::max);
+        let total_text_h: f32 = galleys.iter().map(|(g, _)| g.size().y).sum::<f32>()
+            + line_gap * galleys.len().saturating_sub(1) as f32;
+
+        let box_w = (max_text_w + pad_x * 2.0).min(safe_rect.width().max(40.0));
+        let box_h = total_text_h + pad_y * 2.0;
 
         let hud_rect = Rect::from_min_size(
             Pos2::new(safe_rect.left() + 8.0, safe_rect.top() + 8.0),
@@ -142,24 +163,11 @@ impl MivioUi {
         painter.add(theme::hud_shadow().as_shape(hud_rect, rounding));
         painter.rect_filled(hud_rect, rounding, theme::HUD_BACKING);
 
-        for (i, line) in lines.iter().enumerate() {
-            let color = if i == 3 {
-                theme::STATUS_WARN
-            } else if i == 0 {
-                theme::TEXT_PRIMARY
-            } else {
-                theme::TEXT_SECONDARY
-            };
-            painter.text(
-                Pos2::new(
-                    hud_rect.left() + pad_x,
-                    hud_rect.top() + pad_y + i as f32 * line_h,
-                ),
-                Align2::LEFT_TOP,
-                line,
-                font.clone(),
-                color,
-            );
+        let mut y = hud_rect.top() + pad_y;
+        for (galley, color) in galleys {
+            let h = galley.size().y;
+            painter.galley(Pos2::new(hud_rect.left() + pad_x, y), galley, color);
+            y += h + line_gap;
         }
     }
 }

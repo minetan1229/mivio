@@ -5,6 +5,7 @@ mod timeline;
 mod viewport;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use egui::{
@@ -19,7 +20,7 @@ use mivio_core::index::StreamRateKind;
 use mivio_core::ports::{ClipboardPort, DecodeError, FileDialogPort};
 use mivio_core::state::{AppPhase, AppState, BgEvent, WorkerAction};
 
-use crate::adapters::{save_frame_png, PersistedPrefs};
+use crate::adapters::PersistedPrefs;
 use crate::theme;
 
 pub use viewport::{clamp_pan_offset, compute_fit_scale, compute_video_draw_size};
@@ -50,6 +51,19 @@ impl ZoomMode {
     }
 }
 
+struct TimelineBucketCache {
+    generation_id: u64,
+    buckets: usize,
+    keyframes: Vec<bool>,
+    anomalies: Vec<bool>,
+}
+
+struct CachedSpanCache {
+    generation_id: u64,
+    revision: u64,
+    spans: Vec<(usize, usize)>,
+}
+
 pub struct MivioUi {
     pub state: AppState,
     pub prefs: PersistedPrefs,
@@ -60,6 +74,8 @@ pub struct MivioUi {
     pub jump_focus_pending: bool,
     frame_texture: Option<TextureHandle>,
     uploaded_key: Option<(u64, usize, bool)>,
+    timeline_buckets: Option<TimelineBucketCache>,
+    cached_spans: Option<CachedSpanCache>,
     theme_applied: bool,
     ime_allowed: Option<bool>,
     last_notice_text: Option<String>,
@@ -80,6 +96,8 @@ impl MivioUi {
             jump_focus_pending: false,
             frame_texture: None,
             uploaded_key: None,
+            timeline_buckets: None,
+            cached_spans: None,
             theme_applied: false,
             ime_allowed: None,
             last_notice_text: None,
@@ -102,6 +120,12 @@ impl MivioUi {
 
         let mut actions = Vec::new();
         for evt in bg_events {
+            if let BgEvent::FontsLoaded(font) = evt {
+                if let Some((name, bytes)) = font {
+                    theme::install_font_bytes(ctx, name, bytes);
+                }
+                continue;
+            }
             match &evt {
                 BgEvent::LoadComplete {
                     generation_id,
@@ -111,6 +135,8 @@ impl MivioUi {
                     self.prefs.record_opened_file(&metadata.path);
                     self.zoom_mode = ZoomMode::Fit;
                     self.pan_offset = Vec2::ZERO;
+                    self.timeline_buckets = None;
+                    self.cached_spans = None;
                 }
                 BgEvent::LoadFailed {
                     generation_id,
@@ -131,12 +157,12 @@ impl MivioUi {
         let transition_alpha = self.state.transition_alpha(now_ms);
         match &self.state.phase {
             AppPhase::Booting { .. } => {
-                self.render_boot_screen(ctx, 1.0);
+                self.render_boot_screen(ctx, 1.0, now_ms);
             }
             AppPhase::Transitioning { next, .. } => {
                 self.render_phase_preview(ctx, next);
                 if let Some(alpha) = transition_alpha {
-                    self.render_boot_overlay(ctx, alpha);
+                    self.render_boot_overlay(ctx, alpha, now_ms);
                 }
             }
             _ => {
@@ -164,9 +190,10 @@ impl MivioUi {
             }
         }
 
-        if self.ime_allowed != Some(false) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::IMEAllowed(false));
-            self.ime_allowed = Some(false);
+        let want_ime = self.jump_modal_open;
+        if self.ime_allowed != Some(want_ime) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::IMEAllowed(want_ime));
+            self.ime_allowed = Some(want_ime);
         }
 
         let mut repaint_ms = self.state.next_repaint_delay_ms(now_ms);
@@ -282,11 +309,15 @@ impl MivioUi {
         }
     }
 
-    fn export_current_png(&mut self, dialog: &mut dyn FileDialogPort) {
+    fn export_current_png(
+        &mut self,
+        dialog: &mut dyn FileDialogPort,
+        actions: &mut Vec<WorkerAction>,
+    ) {
         let AppPhase::Ready { session, .. } = &self.state.phase else {
             return;
         };
-        let Some(frame) = session.current_frame.as_ref() else {
+        let Some(frame) = session.current_frame.as_ref().map(Arc::clone) else {
             return;
         };
         let stem = Path::new(&session.metadata.file_name)
@@ -300,20 +331,16 @@ impl MivioUi {
             .as_deref()
             .or_else(|| session.metadata.path.parent());
         if let Some(out_path) = dialog.pick_save_png_path(initial_dir, &default_name) {
-            match save_frame_png(&out_path, frame) {
-                Ok(()) => {
-                    self.state.status_notice = Some(format!(
-                        "Saved PNG: {}",
-                        out_path
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("frame.png")
-                    ));
-                }
-                Err(err) => {
-                    self.state.status_notice = Some(err);
-                }
-            }
+            let display_name = out_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("frame.png")
+                .to_string();
+            actions.push(WorkerAction::SavePng {
+                path: out_path,
+                frame,
+            });
+            self.state.status_notice = Some(format!("Saving {display_name}..."));
         }
     }
 
@@ -401,7 +428,7 @@ impl MivioUi {
             .frame(Frame::none().fill(theme::BG_CANVAS))
             .show(ctx, |ui| match &self.state.phase {
                 AppPhase::Idle => self.render_idle_dropzone(ui, dialog, actions),
-                AppPhase::LoadingVideo { .. } => self.render_loading_state(ui),
+                AppPhase::LoadingVideo { .. } => self.render_loading_state(ui, now_ms),
                 AppPhase::Error { .. } => self.render_error_state(ui, dialog, actions),
                 AppPhase::Ready { .. } => self.render_video_viewport(ui),
                 AppPhase::Booting { .. } | AppPhase::Transitioning { .. } => {}
@@ -446,19 +473,38 @@ impl MivioUi {
 
                     if let AppPhase::Ready { session, .. } = &self.state.phase {
                         ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(&session.metadata.file_name)
-                                .strong()
-                                .color(theme::TEXT_PRIMARY),
-                        );
+                        ui.scope(|ui| {
+                            ui.set_max_width(if compact { 160.0 } else { 260.0 });
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&session.metadata.file_name)
+                                        .strong()
+                                        .color(theme::TEXT_PRIMARY),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(&session.metadata.file_name);
+                        });
                         let res = format!("{}x{}", session.metadata.width, session.metadata.height);
                         render_meta_pill(ui, &res, theme::TEXT_SECONDARY);
                         if !compact {
+                            if let Some(fps) = session.metadata.avg_frame_rate {
+                                let val = fps.num() as f64 / fps.den() as f64;
+                                let fps_label = if (val - val.round()).abs() < 0.01 {
+                                    format!("{} fps", val.round() as i64)
+                                } else {
+                                    format!("{val:.2} fps")
+                                };
+                                render_meta_pill(ui, &fps_label, theme::TEXT_SECONDARY);
+                            }
                             let codec_info = format!(
                                 "{} · {}",
                                 session.metadata.codec_name, session.metadata.pixel_format
                             );
                             render_meta_pill(ui, &codec_info, theme::TEXT_SECONDARY);
+                            if session.metadata.is_hdr {
+                                render_meta_pill(ui, "HDR (SDR)", theme::STATUS_WARN);
+                            }
                             if session.metadata.has_non_square_sar() {
                                 let sar = format!(
                                     "SAR {}:{}",

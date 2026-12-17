@@ -4,7 +4,7 @@ use mivio_core::state::{AppPhase, WorkerAction};
 
 use crate::theme;
 
-use super::{ghost_button, MivioUi};
+use super::{ghost_button, CachedSpanCache, MivioUi, TimelineBucketCache};
 
 impl MivioUi {
     pub(super) fn render_bottom_dock(
@@ -74,37 +74,102 @@ impl MivioUi {
         );
         painter.rect_filled(track_rect, Rounding::same(track_radius), theme::BG_CONTROL);
 
-        let AppPhase::Ready { session, .. } = &self.state.phase else {
-            return;
-        };
+        let buckets = (track_rect.width().round() as usize).clamp(1, 600);
+        let (generation_id, total, displayed_frame, t0_frame, cache_revision) =
+            match &self.state.phase {
+                AppPhase::Ready {
+                    generation_id,
+                    session,
+                } => (
+                    *generation_id,
+                    session.total_frames(),
+                    session.displayed_frame,
+                    session.t0_frame,
+                    session.cache.revision(),
+                ),
+                _ => return,
+            };
 
-        let total = session.total_frames();
+        let needs_span_rebuild = self
+            .cached_spans
+            .as_ref()
+            .is_none_or(|c| c.generation_id != generation_id || c.revision != cache_revision);
+        if needs_span_rebuild {
+            if let AppPhase::Ready { session, .. } = &self.state.phase {
+                let cached = session.cache.cached_indices();
+                let mut spans = Vec::new();
+                let mut span_idx = 0usize;
+                while span_idx < cached.len() {
+                    let start = cached[span_idx];
+                    let mut end = start;
+                    while span_idx + 1 < cached.len() && cached[span_idx + 1] == end + 1 {
+                        span_idx += 1;
+                        end = cached[span_idx];
+                    }
+                    spans.push((start, end));
+                    span_idx += 1;
+                }
+                self.cached_spans = Some(CachedSpanCache {
+                    generation_id,
+                    revision: cache_revision,
+                    spans,
+                });
+            }
+        }
+
+        let needs_bucket_rebuild = self
+            .timeline_buckets
+            .as_ref()
+            .is_none_or(|c| c.generation_id != generation_id || c.buckets != buckets);
+        if needs_bucket_rebuild {
+            if let AppPhase::Ready { session, .. } = &self.state.phase {
+                let mut keyframes = vec![false; buckets];
+                let mut anomalies = vec![false; buckets];
+                for entry in session.index.entries() {
+                    let b = if total <= 1 {
+                        0
+                    } else {
+                        ((entry.index * (buckets - 1)) / (total - 1)).min(buckets - 1)
+                    };
+                    if entry.is_keyframe {
+                        keyframes[b] = true;
+                    }
+                    if entry
+                        .anomalies
+                        .iter()
+                        .any(|a| matches!(a, AnomalyFlag::Drop | AnomalyFlag::Dup))
+                    {
+                        anomalies[b] = true;
+                    }
+                }
+                self.timeline_buckets = Some(TimelineBucketCache {
+                    generation_id,
+                    buckets,
+                    keyframes,
+                    anomalies,
+                });
+            }
+        }
+
         let denom = total.saturating_sub(1).max(1) as f32;
         let x_for = |idx: usize| -> f32 {
             let frac = (idx as f32 / denom).clamp(0.0, 1.0);
             track_rect.left() + track_rect.width() * frac
         };
 
-        let cached = session.cache.cached_indices();
-        let mut span_idx = 0usize;
-        while span_idx < cached.len() {
-            let start = cached[span_idx];
-            let mut end = start;
-            while span_idx + 1 < cached.len() && cached[span_idx + 1] == end + 1 {
-                span_idx += 1;
-                end = cached[span_idx];
+        if let Some(span_cache) = &self.cached_spans {
+            for &(start, end) in &span_cache.spans {
+                let x0 = x_for(start);
+                let x1 = x_for(end).max(x0 + 2.0).min(track_rect.right());
+                let cached_rect = Rect::from_min_max(
+                    Pos2::new(x0, track_rect.top()),
+                    Pos2::new(x1, track_rect.bottom()),
+                );
+                painter.rect_filled(cached_rect, Rounding::same(track_radius), theme::BG_ACTIVE);
             }
-            let x0 = x_for(start);
-            let x1 = x_for(end).max(x0 + 2.0).min(track_rect.right());
-            let cached_rect = Rect::from_min_max(
-                Pos2::new(x0, track_rect.top()),
-                Pos2::new(x1, track_rect.bottom()),
-            );
-            painter.rect_filled(cached_rect, Rounding::same(track_radius), theme::BG_ACTIVE);
-            span_idx += 1;
         }
 
-        let playhead_x = x_for(session.displayed_frame);
+        let playhead_x = x_for(displayed_frame);
         if playhead_x > track_rect.left() {
             let played_rect = Rect::from_min_max(
                 track_rect.min,
@@ -120,55 +185,39 @@ impl MivioUi {
             );
         }
 
-        let buckets = (track_rect.width().round() as usize).clamp(1, 600);
-        let mut bucket_keyframe = vec![false; buckets];
-        let mut bucket_anomaly = vec![false; buckets];
-        for entry in session.index.entries() {
-            let b = if total <= 1 {
-                0
-            } else {
-                ((entry.index * (buckets - 1)) / (total - 1)).min(buckets - 1)
-            };
-            if entry.is_keyframe {
-                bucket_keyframe[b] = true;
-            }
-            if entry
-                .anomalies
-                .iter()
-                .any(|a| matches!(a, AnomalyFlag::Drop | AnomalyFlag::Dup))
-            {
-                bucket_anomaly[b] = true;
-            }
-        }
-        for b in 0..buckets {
-            if !bucket_keyframe[b] && !bucket_anomaly[b] {
-                continue;
-            }
-            let frac = if buckets <= 1 {
-                0.0
-            } else {
-                b as f32 / (buckets - 1) as f32
-            };
-            let x = track_rect.left() + track_rect.width() * frac;
-            if bucket_keyframe[b] {
-                painter.line_segment(
-                    [
-                        Pos2::new(x, track_rect.bottom() + 3.0),
-                        Pos2::new(x, track_rect.bottom() + 6.0),
-                    ],
-                    Stroke::new(1.0_f32, theme::BG_ACTIVE),
-                );
-            }
-            if bucket_anomaly[b] {
-                painter.circle_filled(
-                    Pos2::new(x, track_rect.top() - 4.0),
-                    2.0,
-                    theme::STATUS_WARN,
-                );
+        if let Some(bucket_cache) = &self.timeline_buckets {
+            for b in 0..bucket_cache.buckets {
+                let has_kf = bucket_cache.keyframes[b];
+                let has_anom = bucket_cache.anomalies[b];
+                if !has_kf && !has_anom {
+                    continue;
+                }
+                let frac = if bucket_cache.buckets <= 1 {
+                    0.0
+                } else {
+                    b as f32 / (bucket_cache.buckets - 1) as f32
+                };
+                let x = track_rect.left() + track_rect.width() * frac;
+                if has_kf {
+                    painter.line_segment(
+                        [
+                            Pos2::new(x, track_rect.bottom() + 3.0),
+                            Pos2::new(x, track_rect.bottom() + 6.0),
+                        ],
+                        Stroke::new(1.0_f32, theme::BG_ACTIVE),
+                    );
+                }
+                if has_anom {
+                    painter.circle_filled(
+                        Pos2::new(x, track_rect.top() - 4.0),
+                        2.0,
+                        theme::STATUS_WARN,
+                    );
+                }
             }
         }
 
-        if let Some(t0) = session.t0_frame {
+        if let Some(t0) = t0_frame {
             let t0_x = x_for(t0);
             painter.circle_filled(
                 Pos2::new(t0_x, track_rect.bottom() + 5.0),
