@@ -63,7 +63,7 @@ jobs:
         run: cargo test --workspace -- --nocapture
 
   release-windows:
-    name: Build & Publish Windows Portable Release
+    name: Build & Publish Windows Release (Installer & Portable ZIP)
     needs: verify
     runs-on: windows-latest
     env:
@@ -104,7 +104,7 @@ jobs:
           ffmpeg -version
           cargo test --workspace
           cargo build --release -p mivio
-      - name: Stage Windows portable ZIP, smoke-check, FFmpeg source, and SHA256SUMS
+      - name: Stage Windows portable ZIP, installer, smoke-check, FFmpeg source, and SHA256SUMS
         shell: pwsh
         run: |
           pwsh -File tools/package_windows.ps1 -FfmpegDir "$env:FFMPEG_DIR" -RunnerTemp "$env:RUNNER_TEMP" -SmokeDirName "mivio-release-smoke-clean" -FfmpegCommit "$env:FFMPEG_COMMIT"
@@ -115,22 +115,23 @@ jobs:
           $ffmpegSrcName = "ffmpeg-$($env:FFMPEG_COMMIT)-source.tar.gz"
           $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
           @(
-            "## Windows Portable Package"
+            "## Windows Downloads"
             ""
-            "- **Binary**: ``mivio-windows-x64.zip`` (extract all files into one folder and run ``mivio.exe``; no VC++ Redistributable required)"
+            "- **Installer**: ``mivio-windows-x64-setup.exe`` (recommended; installs ``mivio.exe``, FFmpeg LGPL v3.0 DLLs, and all license notices; no VC++ Redistributable required)"
+            "- **Portable ZIP**: ``mivio-windows-x64.zip`` (extract all files into one folder and run ``mivio.exe``; no VC++ Redistributable required)"
             "- **Checksums**: ``SHA256SUMS.txt``"
             ""
             "## License & Third-Party Source"
             ""
             "- ``mivio`` is licensed under the MIT License (``LICENSE``)."
-            "- This package uses code of [FFmpeg](https://ffmpeg.org/) licensed under the **LGPL v3.0** (bundled with ``licenses/COPYING.LGPLv3`` and ``licenses/COPYING.GPLv3``). The exact corresponding FFmpeg source code (commit ``$($env:FFMPEG_COMMIT)``) is attached to this release as ``$ffmpegSrcName``."
-            "- Full copyright notices and license texts for all statically linked Rust crates and embedded fonts are included under ``licenses/`` inside ``mivio-windows-x64.zip``."
+            "- These packages use code of [FFmpeg](https://ffmpeg.org/) licensed under the **LGPL v3.0** (bundled with ``licenses/COPYING.LGPLv3`` and ``licenses/COPYING.GPLv3``). The exact corresponding FFmpeg source code (commit ``$($env:FFMPEG_COMMIT)``) is attached to this release as ``$ffmpegSrcName``."
+            "- Full copyright notices and license texts for all statically linked Rust crates and embedded fonts are included under ``licenses/`` inside both ``mivio-windows-x64-setup.exe`` and ``mivio-windows-x64.zip``."
           ) | Out-File -FilePath $notesFile -Encoding utf8
 
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag "dist\mivio-windows-x64.zip" "dist\$ffmpegSrcName" "dist\SHA256SUMS.txt" --clobber
+            gh release upload $tag "dist\mivio-windows-x64-setup.exe" "dist\mivio-windows-x64.zip" "dist\$ffmpegSrcName" "dist\SHA256SUMS.txt" --clobber
             gh release edit $tag --notes-file $notesFile
           } else {
-            gh release create $tag "dist\mivio-windows-x64.zip" "dist\$ffmpegSrcName" "dist\SHA256SUMS.txt" --title "mivio $tag" --notes-file $notesFile --generate-notes
+            gh release create $tag "dist\mivio-windows-x64-setup.exe" "dist\mivio-windows-x64.zip" "dist\$ffmpegSrcName" "dist\SHA256SUMS.txt" --title "mivio $tag" --notes-file $notesFile --generate-notes
           }

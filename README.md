@@ -22,13 +22,13 @@
 - **Precision Time Measurement**: `i128` rational timestamp math (no floating-point drift), adaptive ms/µs precision, custom reference marker `T0` (`Δf` / `Δt`), per-frame interval `dt`, and automatic `CFR` / `VFR` / `DROP` / `DUP` detection.
 - **Modern Rounded UI**: Soft dark workspace (`#111216`) with `Soft Mint (#34D399)` accents, floating rounded controls, pill-rounded timeline scrubber, physical 1:1 pixel zoom, cursor-centered zoom/pan, and background-loaded startup that settles to 0% idle CPU.
 - **One-Key Evidence Export**: Lossless PNG frame save, opaque RGBA clipboard copy, and 11-column TSV/CSV measurement row copy.
-- **Portable Windows Distribution**: Statically linked CRT (`+crt-static`) with bundled UCRT-only LGPL v3.0 FFmpeg DLLs—extract and run with no VC++ Redistributable required.
+- **Windows Installer & Portable Distribution**: Statically linked CRT (`+crt-static`) with bundled UCRT-only LGPL v3.0 FFmpeg DLLs—available as both an Inno Setup installer (`mivio-windows-x64-setup.exe`) and a portable ZIP (`mivio-windows-x64.zip`) with no VC++ Redistributable required.
 
 ## Quick Start
 
-1. Download the latest `mivio-windows-x64.zip` from [Releases](https://github.com/minetan1229/mivio/releases).
-2. Extract all files into a folder (keep the bundled FFmpeg `.dll` files next to `mivio.exe`).
-3. Run `mivio.exe`, drag and drop a video, or launch directly from the command line:
+1. Download either `mivio-windows-x64-setup.exe` (installer) or `mivio-windows-x64.zip` (portable) from [Releases](https://github.com/minetan1229/mivio/releases).
+2. Run the installer, or extract all ZIP files into a folder (keeping the bundled FFmpeg `.dll` files next to `mivio.exe`).
+3. Launch `mivio`, drag and drop a video, or start directly from the command line:
 
 ```powershell
 mivio.exe path\to\capture.mp4
@@ -36,7 +36,7 @@ mivio.exe --version
 mivio.exe --check-ffmpeg
 ```
 
-> **Verification & Windows SmartScreen**: Release packages include `SHA256SUMS.txt` so you can verify the archive with `Get-FileHash mivio-windows-x64.zip -Algorithm SHA256`. Because the portable binary is unsigned, Windows SmartScreen may show a warning on first launch—verify the checksum, then choose **More info -> Run anyway**.
+> **Verification & Windows SmartScreen**: Release packages include `SHA256SUMS.txt` so you can verify downloads with `Get-FileHash mivio-windows-x64-setup.exe -Algorithm SHA256` (or `mivio-windows-x64.zip`). Because the binaries are unsigned, Windows SmartScreen may show a warning on first launch—verify the checksum, then choose **More info -> Run anyway**.
 
 ## Keybindings
 
@@ -77,4 +77,4 @@ cargo build --release -p mivio
 
 `mivio` source code is licensed under the [MIT License](LICENSE).
 
-Prebuilt Windows packages use code of [FFmpeg](https://ffmpeg.org/) licensed under the [LGPLv3](licenses/COPYING.LGPLv3) (with [GPLv3](licenses/COPYING.GPLv3)), and its corresponding source code for the pinned release (`945159fc5b`) can be downloaded [here](https://github.com/FFmpeg/FFmpeg/archive/945159fc5b.tar.gz). Full third-party notices for FFmpeg, embedded fonts, and all linked Rust crates are documented in [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES) and bundled inside the `licenses/` directory of each portable ZIP archive.
+Prebuilt Windows packages use code of [FFmpeg](https://ffmpeg.org/) licensed under the [LGPLv3](licenses/COPYING.LGPLv3) (with [GPLv3](licenses/COPYING.GPLv3)), and its corresponding source code for the pinned release (`945159fc5b`) can be downloaded [here](https://github.com/FFmpeg/FFmpeg/archive/945159fc5b.tar.gz). Full third-party notices for FFmpeg, embedded fonts, and all linked Rust crates are documented in [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES) and bundled inside the `licenses/` directory of both the Windows installer and portable ZIP archive.

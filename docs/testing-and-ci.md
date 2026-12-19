@@ -36,7 +36,7 @@ To mathematically prove 0-frame drift across codecs, B-frames, Long-GOP seeks, a
 | Format | `cargo fmt --all -- --check` | Zero diff required |
 | Strict Lint | `cargo clippy --workspace --all-targets -- -D warnings` | Zero warnings allowed |
 | Core & Oracle Tests (Linux) | `cargo test --workspace` | 100% pass with real FFmpeg fixtures |
-| Windows Build & Test | `windows-latest` CI with `+crt-static` + LGPL FFmpeg DLLs | Clean build, full tests, portable ZIP smoke check |
+| Windows Build & Test | `windows-latest` CI with `+crt-static` + LGPL FFmpeg DLLs | Clean build, full tests, portable ZIP & Inno Setup installer smoke checks |
 
 ## 4. Definition of Done (Multi-Agent Independent Audit)
 

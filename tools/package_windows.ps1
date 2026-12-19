@@ -4,10 +4,48 @@ param(
   [Parameter(Mandatory = $true)]
   [string]$RunnerTemp,
   [string]$SmokeDirName = "mivio-smoke-clean",
-  [string]$FfmpegCommit = ""
+  [string]$FfmpegCommit = "",
+  [string]$AppVersion = ""
 )
 
 $ErrorActionPreference = "Stop"
+
+function Invoke-CleanSmokeCheck {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$TargetDir,
+    [Parameter(Mandatory = $true)]
+    [string]$CleanPath,
+    [Parameter(Mandatory = $true)]
+    [string]$Label
+  )
+
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = Join-Path $TargetDir "mivio.exe"
+  $psi.Arguments = "--check-ffmpeg"
+  $psi.WorkingDirectory = $TargetDir
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.EnvironmentVariables["PATH"] = $CleanPath
+  $proc = [System.Diagnostics.Process]::Start($psi)
+  $stdout = $proc.StandardOutput.ReadToEnd()
+  $stderr = $proc.StandardError.ReadToEnd()
+  $proc.WaitForExit()
+  if ($proc.ExitCode -ne 0) {
+    throw "$Label smoke check failed (exit $($proc.ExitCode)): $stderr"
+  }
+  Write-Host "$Label smoke check passed: $stdout"
+}
+
+if ($AppVersion -eq "") {
+  $cargoToml = Get-Content -Path "Cargo.toml" -Raw
+  if ($cargoToml -match '(?ms)^\[workspace\.package\].*?^\s*version\s*=\s*"([^"]+)"') {
+    $AppVersion = $Matches[1]
+  } else {
+    throw "Could not determine workspace.package.version from Cargo.toml"
+  }
+}
 
 $stage = Join-Path $RunnerTemp "mivio-windows-x64"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
@@ -51,22 +89,56 @@ if (Test-Path $smokeDir) { Remove-Item $smokeDir -Recurse -Force }
 Expand-Archive -Path $zipOut -DestinationPath $smokeDir -Force
 $ffmpegBin = Join-Path $FfmpegDir "bin"
 $cleanPath = ($env:PATH -split ';' | Where-Object { $_ -and ($_ -ne $ffmpegBin) }) -join ';'
-$psi = New-Object System.Diagnostics.ProcessStartInfo
-$psi.FileName = Join-Path $smokeDir "mivio.exe"
-$psi.Arguments = "--check-ffmpeg"
-$psi.WorkingDirectory = $smokeDir
-$psi.UseShellExecute = $false
-$psi.RedirectStandardOutput = $true
-$psi.RedirectStandardError = $true
-$psi.EnvironmentVariables["PATH"] = $cleanPath
-$proc = [System.Diagnostics.Process]::Start($psi)
-$stdout = $proc.StandardOutput.ReadToEnd()
-$stderr = $proc.StandardError.ReadToEnd()
-$proc.WaitForExit()
-if ($proc.ExitCode -ne 0) {
-  throw "Clean-environment smoke check failed (exit $($proc.ExitCode)): $stderr"
+Invoke-CleanSmokeCheck -TargetDir $smokeDir -CleanPath $cleanPath -Label "Portable ZIP clean-environment"
+
+$isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
+$isccPath = if ($isccCmd) {
+  $isccCmd.Source
+} else {
+  @(
+    (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"),
+    (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
+  ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 }
-Write-Host "Clean-environment smoke check passed: $stdout"
+if (-not $isccPath) {
+  throw "Inno Setup compiler (ISCC.exe) not found"
+}
+
+$setupOut = Join-Path $distDir "mivio-windows-x64-setup.exe"
+if (Test-Path $setupOut) { Remove-Item $setupOut -Force }
+& $isccPath "/DAppVersion=$AppVersion" "/DStageDir=$stage" "/DOutputDir=$distDir" "tools\mivio.iss"
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $setupOut) -or (Get-Item $setupOut).Length -le 0) {
+  throw "Windows installer was not created cleanly (exit $LASTEXITCODE)"
+}
+
+$installerSmokeDir = Join-Path $RunnerTemp "$SmokeDirName-installer"
+if (Test-Path $installerSmokeDir) { Remove-Item $installerSmokeDir -Recurse -Force }
+$installProc = Start-Process -FilePath $setupOut -ArgumentList @(
+  "/VERYSILENT",
+  "/SUPPRESSMSGBOXES",
+  "/NORESTART",
+  "/CURRENTUSER",
+  "/NOICONS",
+  "/DIR=`"$installerSmokeDir`""
+) -Wait -PassThru
+if ($installProc.ExitCode -ne 0) {
+  throw "Silent installer smoke test failed (exit $($installProc.ExitCode))"
+}
+foreach ($required in @("mivio.exe", "LICENSE", "THIRD_PARTY_NOTICES", "licenses\COPYING.LGPLv3", "licenses\COPYING.GPLv3", "licenses\THIRD_PARTY_RUST_LICENSES.txt")) {
+  if (-not (Test-Path (Join-Path $installerSmokeDir $required))) {
+    throw "Installed file missing after Inno Setup install: $required"
+  }
+}
+Invoke-CleanSmokeCheck -TargetDir $installerSmokeDir -CleanPath $cleanPath -Label "Installer clean-environment"
+
+$uninstaller = Join-Path $installerSmokeDir "unins000.exe"
+if (Test-Path $uninstaller) {
+  $uninstProc = Start-Process -FilePath $uninstaller -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") -Wait -PassThru
+  if ($uninstProc.ExitCode -ne 0) {
+    throw "Silent uninstaller smoke test failed (exit $($uninstProc.ExitCode))"
+  }
+}
+if (Test-Path $installerSmokeDir) { Remove-Item $installerSmokeDir -Recurse -Force }
 
 if ($FfmpegCommit -ne "") {
   $ffmpegSrcName = "ffmpeg-$FfmpegCommit-source.tar.gz"
@@ -75,13 +147,15 @@ if ($FfmpegCommit -ne "") {
   if (-not (Test-Path $ffmpegSrcOut) -or (Get-Item $ffmpegSrcOut).Length -le 0) {
     throw "FFmpeg corresponding source archive was not downloaded cleanly"
   }
+  $setupHash = (Get-FileHash -Path $setupOut -Algorithm SHA256).Hash.ToLowerInvariant()
   $zipHash = (Get-FileHash -Path $zipOut -Algorithm SHA256).Hash.ToLowerInvariant()
   $srcHash = (Get-FileHash -Path $ffmpegSrcOut -Algorithm SHA256).Hash.ToLowerInvariant()
   @(
+    "$setupHash  mivio-windows-x64-setup.exe"
     "$zipHash  mivio-windows-x64.zip"
     "$srcHash  $ffmpegSrcName"
   ) | Out-File -FilePath (Join-Path $distDir "SHA256SUMS.txt") -Encoding ascii
   Get-ChildItem $distDir
 } else {
-  Get-ChildItem $stage -Recurse
+  Get-ChildItem $distDir
 }
