@@ -183,6 +183,8 @@ impl MivioUi {
                     self.timeline_buckets = None;
                     self.cached_spans = None;
                     self.tool_mode = ToolMode::Inspect;
+                    self.calibration_length_input = "1.00".to_string();
+                    self.calibration_input_focused = false;
                     self.drag_target = None;
                     self.last_snap_frame_key = None;
                     self.last_confirmed_frame_for_snap = None;

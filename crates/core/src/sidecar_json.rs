@@ -146,8 +146,7 @@ pub fn format_tracking_sidecar_json(payload: &SidecarExportPayload<'_>) -> Strin
         Some(cal) => {
             out.push_str("  \"calibration_points_px\": {\n");
             write_key_point(&mut out, 4, "p1", Some(cal.p1_px), true);
-            write_key_point(&mut out, 4, "p2", Some(cal.p2_px), true);
-            write_key_f64(&mut out, 4, "calibration_length_m", cal.length_m, false);
+            write_key_point(&mut out, 4, "p2", Some(cal.p2_px), false);
             out.push_str("  },\n");
             write_key_f64(&mut out, 2, "calibration_length_m", cal.length_m, true);
         }
@@ -185,6 +184,7 @@ pub fn format_tracking_sidecar_json(payload: &SidecarExportPayload<'_>) -> Strin
         for (idx, pt) in payload.tracking_points.iter().enumerate() {
             out.push_str("    {\n");
             let _ = writeln!(out, "      \"frame_index\": {},", pt.frame_index);
+            let _ = writeln!(out, "      \"pts_ticks\": {},", pt.pts_ticks);
             write_key_f64(&mut out, 6, "pts_sec", pt.pts_sec, true);
             write_key_point(&mut out, 6, "center_px", pt.center_px, true);
             write_key_point(&mut out, 6, "nose_px", pt.nose_px, true);

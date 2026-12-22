@@ -136,18 +136,17 @@ pub fn solve_kinematics(
     let (fit_y0_px, fit_vy_px_per_s, c2_y_px) = fit_quadratic_ols(&taus, &ys)?;
     let fit_ay_px_per_s2 = 2.0 * c2_y_px;
 
+    let sar = sar_ratio(sar_num, sar_den);
     let mut sq_err_sum = 0.0;
     for i in 0..taus.len() {
         let t = taus[i];
         let x_hat = fit_x0_px + fit_vx_px_per_s * t;
         let y_hat = fit_y0_px + fit_vy_px_per_s * t + c2_y_px * t * t;
-        let ex = x_hat - xs[i];
+        let ex = (x_hat - xs[i]) * sar;
         let ey = y_hat - ys[i];
         sq_err_sum += ex * ex + ey * ey;
     }
     let fit_residual_px = (sq_err_sum / (taus.len() as f64)).sqrt();
-
-    let sar = sar_ratio(sar_num, sar_den);
     let vx_img_eff = fit_vx_px_per_s * sar;
     let dir_sign = match direction_override {
         FlightDirection::LeftToRight => 1.0,
