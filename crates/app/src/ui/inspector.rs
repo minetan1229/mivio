@@ -212,6 +212,8 @@ impl MivioUi {
                     do_open = true;
                 }
             });
+
+            self.render_tracking_section(ui, dialog, actions);
         });
 
         if do_copy_tsv {

@@ -26,6 +26,10 @@ enum WorkerCommand {
         path: PathBuf,
         frame: Arc<DecodedFrame>,
     },
+    SaveTrackingJson {
+        path: PathBuf,
+        content: String,
+    },
     Shutdown,
 }
 
@@ -89,6 +93,9 @@ impl WorkerHandle {
                 }
             }
             WorkerAction::SavePng { path, frame } => WorkerCommand::SavePng { path, frame },
+            WorkerAction::SaveTrackingJson { path, content } => {
+                WorkerCommand::SaveTrackingJson { path, content }
+            }
         };
         let _ = self.tx.send(cmd);
     }
@@ -294,6 +301,19 @@ fn worker_loop(
             }
             WorkerCommand::SavePng { path, frame } => {
                 let notice = match crate::adapters::save_frame_png(&path, &frame) {
+                    Ok(()) => {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| path.display().to_string());
+                        format!("Saved {name}")
+                    }
+                    Err(err) => err,
+                };
+                send_event(&evt_tx, &ctx, BgEvent::StatusNotice(notice));
+            }
+            WorkerCommand::SaveTrackingJson { path, content } => {
+                let notice = match crate::adapters::save_text_file(&path, &content) {
                     Ok(()) => {
                         let name = path
                             .file_name()

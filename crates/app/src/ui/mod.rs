@@ -2,6 +2,7 @@ mod boot;
 mod input;
 mod inspector;
 mod timeline;
+mod tracking_panel;
 mod viewport;
 
 use std::path::{Path, PathBuf};
@@ -18,12 +19,19 @@ use mivio_core::format::{
 };
 use mivio_core::index::StreamRateKind;
 use mivio_core::ports::{ClipboardPort, DecodeError, FileDialogPort};
+use mivio_core::sidecar_json::{
+    compute_video_relative_path, format_tracking_sidecar_json, unix_secs_to_iso8601_utc,
+    SidecarExportPayload,
+};
+use mivio_core::snap::{suggest_next_center, DEFAULT_SNAP_ROI_RADIUS_PX};
 use mivio_core::state::{AppPhase, AppState, BgEvent, WorkerAction};
 
 use crate::adapters::PersistedPrefs;
 use crate::theme;
 
-pub use viewport::{clamp_pan_offset, compute_fit_scale, compute_video_draw_size};
+pub use viewport::{
+    clamp_pan_offset, compute_fit_scale, compute_video_draw_size, pixel_to_screen, screen_to_pixel,
+};
 
 const ZOOM_MIN: f32 = 0.25;
 const ZOOM_MAX: f32 = 16.0;
@@ -49,6 +57,27 @@ impl ZoomMode {
             Self::Scale(s) => (s - 1.0).abs() < 0.01 || s >= 2.0,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToolMode {
+    #[default]
+    Inspect,
+    Calibrate,
+    FloorLine,
+    TrackCenter,
+    TrackNoseTail,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DragTarget {
+    CalP1,
+    CalP2,
+    FloorP1,
+    FloorP2,
+    TrackCenter,
+    TrackNose,
+    TrackTail,
 }
 
 struct TimelineBucketCache {
@@ -80,6 +109,14 @@ pub struct MivioUi {
     ime_allowed: Option<bool>,
     last_notice_text: Option<String>,
     notice_expires_ms: Option<u64>,
+    pub tool_mode: ToolMode,
+    pub calibration_length_input: String,
+    calibration_input_focused: bool,
+    pub auto_snap_assist: bool,
+    pub utc_secs_override: Option<u64>,
+    drag_target: Option<DragTarget>,
+    last_snap_frame_key: Option<(u64, usize)>,
+    last_confirmed_frame_for_snap: Option<Arc<DecodedFrame>>,
 }
 
 impl MivioUi {
@@ -102,6 +139,14 @@ impl MivioUi {
             ime_allowed: None,
             last_notice_text: None,
             notice_expires_ms: None,
+            tool_mode: ToolMode::Inspect,
+            calibration_length_input: "1.00".to_string(),
+            calibration_input_focused: false,
+            auto_snap_assist: true,
+            utc_secs_override: None,
+            drag_target: None,
+            last_snap_frame_key: None,
+            last_confirmed_frame_for_snap: None,
         }
     }
 
@@ -137,6 +182,10 @@ impl MivioUi {
                     self.pan_offset = Vec2::ZERO;
                     self.timeline_buckets = None;
                     self.cached_spans = None;
+                    self.tool_mode = ToolMode::Inspect;
+                    self.drag_target = None;
+                    self.last_snap_frame_key = None;
+                    self.last_confirmed_frame_for_snap = None;
                 }
                 BgEvent::LoadFailed {
                     generation_id,
@@ -153,6 +202,7 @@ impl MivioUi {
         self.handle_dropped_files(ctx, &mut actions);
         self.handle_keyboard(ctx, now_ms, clipboard, dialog, &mut actions);
         self.sync_frame_texture(ctx);
+        self.maybe_propose_snap_candidate();
 
         let transition_alpha = self.state.transition_alpha(now_ms);
         match &self.state.phase {
@@ -190,7 +240,7 @@ impl MivioUi {
             }
         }
 
-        let want_ime = self.jump_modal_open;
+        let want_ime = self.jump_modal_open || self.calibration_input_focused;
         if self.ime_allowed != Some(want_ime) {
             ctx.send_viewport_cmd(egui::ViewportCommand::IMEAllowed(want_ime));
             self.ime_allowed = Some(want_ime);
@@ -342,6 +392,116 @@ impl MivioUi {
             });
             self.state.status_notice = Some(format!("Saving {display_name}..."));
         }
+    }
+
+    pub fn export_tracking_json(
+        &mut self,
+        dialog: &mut dyn FileDialogPort,
+        actions: &mut Vec<WorkerAction>,
+    ) {
+        let AppPhase::Ready { session, .. } = &self.state.phase else {
+            return;
+        };
+        let stem = Path::new(&session.metadata.file_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("tracking");
+        let default_name = format!("{stem}_tracking.json");
+        let initial_dir = self
+            .prefs
+            .last_folder
+            .as_deref()
+            .or_else(|| session.metadata.path.parent());
+        let Some(out_path) = dialog.pick_save_json_path(initial_dir, &default_name) else {
+            return;
+        };
+
+        let utc_secs = self
+            .utc_secs_override
+            .unwrap_or_else(crate::adapters::current_utc_secs);
+        let exported_at = unix_secs_to_iso8601_utc(utc_secs);
+        let video_rel = compute_video_relative_path(&session.metadata.path, &out_path);
+        let scale = session
+            .tracking
+            .scale_px_per_m(session.metadata.sar_num, session.metadata.sar_den);
+        let confirmed = session.tracking.confirmed_samples();
+        let kin = tracking_panel::session_kinematics(session);
+        let payload = SidecarExportPayload {
+            exported_at_utc: &exported_at,
+            video_relative_path: &video_rel,
+            cfr_report: &session.cfr_report,
+            calibration: session.tracking.calibration_spec(),
+            scale_px_per_m: scale,
+            floor_line: session.tracking.floor_line(),
+            tracking_points: &confirmed,
+            kinematics: kin.as_ref(),
+        };
+        let content = format_tracking_sidecar_json(&payload);
+        let display_name = out_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("tracking.json")
+            .to_string();
+        actions.push(WorkerAction::SaveTrackingJson {
+            path: out_path,
+            content,
+        });
+        self.state.status_notice = Some(format!("Saving {display_name}..."));
+    }
+
+    fn maybe_propose_snap_candidate(&mut self) {
+        if self.tool_mode != ToolMode::TrackCenter || !self.auto_snap_assist {
+            return;
+        }
+        let AppPhase::Ready {
+            generation_id,
+            session,
+        } = &mut self.state.phase
+        else {
+            return;
+        };
+        let frame_idx = session.displayed_frame;
+        let key = (*generation_id, frame_idx);
+        if self.last_snap_frame_key == Some(key) {
+            return;
+        }
+        if let Some(existing) = session.tracking.sample(frame_idx) {
+            if existing.confirmed || existing.candidate_px.is_some() {
+                self.last_snap_frame_key = Some(key);
+                return;
+            }
+        }
+        let Some(predicted) = session.tracking.predict_next_center(frame_idx) else {
+            return;
+        };
+        let Some(curr_frame) = session.current_frame.clone() else {
+            return;
+        };
+        let Some(entry) = session.index.entry(frame_idx) else {
+            return;
+        };
+        let pts_ticks = entry.pts;
+        let tb = session.index.time_base();
+        let pts_sec = ((i128::from(pts_ticks) - i128::from(session.index.first_pts())) as f64)
+            * (tb.num() as f64)
+            / (tb.den() as f64);
+
+        let prev_frame = frame_idx
+            .checked_sub(1)
+            .and_then(|prev_idx| session.cache.get(prev_idx))
+            .or_else(|| self.last_confirmed_frame_for_snap.clone());
+
+        let candidate = match prev_frame {
+            Some(ref prev) if prev.index != curr_frame.index => {
+                suggest_next_center(prev, &curr_frame, predicted, DEFAULT_SNAP_ROI_RADIUS_PX)
+                    .unwrap_or(predicted)
+            }
+            _ => predicted,
+        };
+        session
+            .tracking
+            .set_candidate(frame_idx, pts_ticks, pts_sec, candidate);
+        self.last_snap_frame_key = Some(key);
     }
 
     fn sync_frame_texture(&mut self, ctx: &egui::Context) {
@@ -522,6 +682,9 @@ impl MivioUi {
                                 _ => theme::TEXT_SECONDARY,
                             };
                             render_meta_pill(ui, rate_badge, badge_color);
+                            if !session.cfr_report.cfr_valid {
+                                render_meta_pill(ui, "CFR >1ms", theme::STATUS_WARN);
+                            }
                         }
                     }
 

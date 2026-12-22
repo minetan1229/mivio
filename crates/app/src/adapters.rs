@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mivio_core::cache::DecodedFrame;
 use mivio_core::ports::{ClipboardPort, ClockSource, FileDialogPort};
@@ -68,6 +68,17 @@ impl ClockSource for SystemClock {
     fn now_ms(&self) -> u64 {
         self.origin.elapsed().as_millis() as u64
     }
+
+    fn now_utc_secs(&self) -> u64 {
+        current_utc_secs()
+    }
+}
+
+pub fn current_utc_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 pub struct OsClipboard;
@@ -146,6 +157,26 @@ impl FileDialogPort for OsFileDialog {
         }
         dialog.save_file()
     }
+
+    fn pick_save_json_path(
+        &mut self,
+        initial_dir: Option<&Path>,
+        default_name: &str,
+    ) -> Option<PathBuf> {
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter("JSON Sidecar", &["json"])
+            .set_file_name(default_name);
+        if let Some(dir) = initial_dir {
+            if dir.exists() {
+                dialog = dialog.set_directory(dir);
+            }
+        }
+        dialog.save_file()
+    }
+}
+
+pub fn save_text_file(path: &Path, content: &str) -> Result<(), String> {
+    std::fs::write(path, content).map_err(|e| format!("Failed to save file: {e}"))
 }
 
 pub fn save_frame_png(path: &Path, frame: &DecodedFrame) -> Result<(), String> {

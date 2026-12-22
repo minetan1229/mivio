@@ -1,17 +1,23 @@
-use egui::{Color32, FontId, Painter, PointerButton, Pos2, Rect, Rounding, Sense, Vec2};
+use egui::{
+    Color32, FontId, Key, Painter, PointerButton, Pos2, Rect, Rounding, Sense, Stroke, Vec2,
+};
 use mivio_core::format::build_hud_readout;
 use mivio_core::state::{AppPhase, VideoSession};
+use mivio_core::tracking::{FloorLine, Point2D};
 
 use crate::theme;
 
-use super::{MivioUi, ZoomMode, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP_FACTOR};
+use super::tracking_panel::session_kinematics;
+use super::{DragTarget, MivioUi, ToolMode, ZoomMode, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP_FACTOR};
+
+const HANDLE_HIT_RADIUS_PT: f32 = 10.0;
 
 impl MivioUi {
     pub(super) fn render_video_viewport(&mut self, ui: &mut egui::Ui) {
         let full_rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(full_rect, Sense::click_and_drag());
 
-        if response.double_clicked() {
+        if self.tool_mode == ToolMode::Inspect && response.double_clicked() {
             self.zoom_mode = match self.zoom_mode {
                 ZoomMode::Fit => ZoomMode::Scale(1.0),
                 ZoomMode::Scale(_) => ZoomMode::Fit,
@@ -29,10 +35,12 @@ impl MivioUi {
             _ => None,
         };
 
-        if (response.dragged_by(PointerButton::Primary)
-            || response.dragged_by(PointerButton::Middle))
-            && !matches!(self.zoom_mode, ZoomMode::Fit)
-        {
+        let space_held = ui.ctx().input(|i| i.key_down(Key::Space));
+        let pan_requested = response.dragged_by(PointerButton::Middle)
+            || (response.dragged_by(PointerButton::Primary)
+                && (self.tool_mode == ToolMode::Inspect || space_held));
+
+        if pan_requested && !matches!(self.zoom_mode, ZoomMode::Fit) {
             self.pan_offset += response.drag_delta();
         }
 
@@ -66,6 +74,19 @@ impl MivioUi {
             self.pan_offset = clamp_pan_offset(self.pan_offset, draw_size, safe_rect.size());
         }
 
+        let draw_rect_opt = frame_dims.map(|(fw, fh, dar)| {
+            let target_size =
+                compute_video_draw_size(safe_rect.size(), fw, fh, dar, self.zoom_mode, ppp);
+            let center = safe_rect.center() + self.pan_offset;
+            (Rect::from_center_size(center, target_size), fw, fh)
+        });
+
+        if self.tool_mode != ToolMode::Inspect && !space_held {
+            if let Some((draw_rect, fw, fh)) = draw_rect_opt {
+                self.handle_viewport_measurement_pointer(&response, draw_rect, fw, fh);
+            }
+        }
+
         let painter = ui.painter_at(full_rect);
         painter.rect_filled(full_rect, 0.0, theme::BG_CANVAS);
 
@@ -73,19 +94,8 @@ impl MivioUi {
             return;
         };
 
-        if let (Some(tex), Some(frame)) =
-            (self.frame_texture.as_ref(), session.current_frame.as_ref())
+        if let (Some(tex), Some((draw_rect, fw, fh))) = (self.frame_texture.as_ref(), draw_rect_opt)
         {
-            let target_size = compute_video_draw_size(
-                safe_rect.size(),
-                frame.width,
-                frame.height,
-                session.metadata.display_aspect_ratio(),
-                self.zoom_mode,
-                ppp,
-            );
-            let center = safe_rect.center() + self.pan_offset;
-            let draw_rect = Rect::from_center_size(center, target_size);
             let clipped = ui.painter_at(safe_rect);
             clipped.image(
                 tex.id(),
@@ -93,6 +103,7 @@ impl MivioUi {
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                 Color32::WHITE,
             );
+            paint_tracking_overlays(&clipped, draw_rect, fw, fh, session);
         }
 
         if self.state.hud_visible {
@@ -102,6 +113,121 @@ impl MivioUi {
         if ui.ctx().screen_rect().width() < theme::COMPACT_WIDTH_THRESHOLD {
             if let Some(notice) = &self.state.status_notice {
                 paint_compact_notice(&painter, safe_rect, notice);
+            }
+        }
+    }
+
+    fn handle_viewport_measurement_pointer(
+        &mut self,
+        response: &egui::Response,
+        draw_rect: Rect,
+        fw: u32,
+        fh: u32,
+    ) {
+        let AppPhase::Ready { session, .. } = &mut self.state.phase else {
+            return;
+        };
+        let frame_idx = session.displayed_frame;
+        let Some(entry) = session.index.entry(frame_idx) else {
+            return;
+        };
+        let pts_ticks = entry.pts;
+        let tb = session.index.time_base();
+        let pts_sec = ((i128::from(pts_ticks) - i128::from(session.index.first_pts())) as f64)
+            * (tb.num() as f64)
+            / (tb.den() as f64);
+
+        if response.drag_started_by(PointerButton::Primary) {
+            if let Some(pos) = response.interact_pointer_pos() {
+                self.drag_target = hit_test_handle(pos, draw_rect, fw, fh, session, self.tool_mode);
+            }
+        }
+
+        if response.dragged_by(PointerButton::Primary) {
+            if let (Some(target), Some(pos)) = (self.drag_target, response.interact_pointer_pos()) {
+                let px = screen_to_pixel(pos, draw_rect, fw, fh);
+                apply_drag_target(session, target, frame_idx, pts_ticks, pts_sec, px);
+                if matches!(target, DragTarget::TrackCenter) {
+                    self.last_confirmed_frame_for_snap = session.current_frame.clone();
+                }
+            }
+        }
+
+        if response.drag_stopped_by(PointerButton::Primary) {
+            self.drag_target = None;
+        }
+
+        if response.clicked_by(PointerButton::Primary) {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let px = screen_to_pixel(pos, draw_rect, fw, fh);
+                match self.tool_mode {
+                    ToolMode::Inspect => {}
+                    ToolMode::Calibrate => {
+                        if session.tracking.calibration_p1.is_none()
+                            || session.tracking.calibration_p2.is_some()
+                        {
+                            session.tracking.calibration_p1 = Some(px);
+                            session.tracking.calibration_p2 = None;
+                            self.state.status_notice =
+                                Some("Calibration P1 set; click P2".to_string());
+                        } else {
+                            session.tracking.calibration_p2 = Some(px);
+                            self.state.status_notice = Some("Calibration P2 set".to_string());
+                        }
+                    }
+                    ToolMode::FloorLine => {
+                        if session.tracking.floor_horizontal_only {
+                            session.tracking.floor_p1 = Some(px);
+                            session.tracking.floor_p2 = None;
+                            self.state.status_notice =
+                                Some(format!("Floor line set at y={:.1} px", px.y));
+                        } else if session.tracking.floor_p1.is_none()
+                            || session.tracking.floor_p2.is_some()
+                        {
+                            session.tracking.floor_p1 = Some(px);
+                            session.tracking.floor_p2 = None;
+                            self.state.status_notice =
+                                Some("Floor P1 set; click Floor P2".to_string());
+                        } else {
+                            session.tracking.floor_p2 = Some(px);
+                            self.state.status_notice = Some("Floor P2 set".to_string());
+                        }
+                    }
+                    ToolMode::TrackCenter => {
+                        session
+                            .tracking
+                            .confirm_center(frame_idx, pts_ticks, pts_sec, px);
+                        self.last_confirmed_frame_for_snap = session.current_frame.clone();
+                        self.state.status_notice =
+                            Some(format!("Confirmed center at frame #{frame_idx}"));
+                    }
+                    ToolMode::TrackNoseTail => {
+                        let has_nose = session
+                            .tracking
+                            .sample(frame_idx)
+                            .is_some_and(|s| s.nose_px.is_some());
+                        let has_tail = session
+                            .tracking
+                            .sample(frame_idx)
+                            .is_some_and(|s| s.tail_px.is_some());
+                        if !has_nose || has_tail {
+                            session.tracking.set_nose(frame_idx, pts_ticks, pts_sec, px);
+                            if let Some(slot) = session
+                                .tracking
+                                .samples
+                                .iter_mut()
+                                .find(|s| s.frame_index == frame_idx)
+                            {
+                                slot.tail_px = None;
+                            }
+                            self.state.status_notice =
+                                Some(format!("Nose set on #{frame_idx}; click tail"));
+                        } else {
+                            session.tracking.set_tail(frame_idx, pts_ticks, pts_sec, px);
+                            self.state.status_notice = Some(format!("Tail set on #{frame_idx}"));
+                        }
+                    }
+                }
             }
         }
     }
@@ -131,6 +257,15 @@ impl MivioUi {
             let flags: Vec<&str> = hud.anomalies.iter().map(|a| a.as_str()).collect();
             lines.push((
                 format!("ANOMALY: {}", flags.join(" · ")),
+                theme::STATUS_WARN,
+            ));
+        }
+        if !session.cfr_report.cfr_valid {
+            lines.push((
+                format!(
+                    "CFR ±1ms WARN: {} frame(s)",
+                    session.cfr_report.pts_anomaly_frames.len()
+                ),
                 theme::STATUS_WARN,
             ));
         }
@@ -170,6 +305,242 @@ impl MivioUi {
             y += h + line_gap;
         }
     }
+}
+
+fn hit_test_handle(
+    pos: Pos2,
+    draw_rect: Rect,
+    fw: u32,
+    fh: u32,
+    session: &VideoSession,
+    mode: ToolMode,
+) -> Option<DragTarget> {
+    let within =
+        |pt: Point2D| pixel_to_screen(pt, draw_rect, fw, fh).distance(pos) <= HANDLE_HIT_RADIUS_PT;
+    match mode {
+        ToolMode::Inspect => None,
+        ToolMode::Calibrate => {
+            if session.tracking.calibration_p1.is_some_and(within) {
+                Some(DragTarget::CalP1)
+            } else if session.tracking.calibration_p2.is_some_and(within) {
+                Some(DragTarget::CalP2)
+            } else {
+                None
+            }
+        }
+        ToolMode::FloorLine => {
+            if session.tracking.floor_p1.is_some_and(within) {
+                Some(DragTarget::FloorP1)
+            } else if session.tracking.floor_p2.is_some_and(within) {
+                Some(DragTarget::FloorP2)
+            } else {
+                None
+            }
+        }
+        ToolMode::TrackCenter => {
+            let s = session.tracking.sample(session.displayed_frame)?;
+            if s.center_px.is_some_and(within) || s.candidate_px.is_some_and(within) {
+                Some(DragTarget::TrackCenter)
+            } else {
+                None
+            }
+        }
+        ToolMode::TrackNoseTail => {
+            let s = session.tracking.sample(session.displayed_frame)?;
+            if s.nose_px.is_some_and(within) {
+                Some(DragTarget::TrackNose)
+            } else if s.tail_px.is_some_and(within) {
+                Some(DragTarget::TrackTail)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn apply_drag_target(
+    session: &mut VideoSession,
+    target: DragTarget,
+    frame_idx: usize,
+    pts_ticks: i64,
+    pts_sec: f64,
+    px: Point2D,
+) {
+    match target {
+        DragTarget::CalP1 => session.tracking.calibration_p1 = Some(px),
+        DragTarget::CalP2 => session.tracking.calibration_p2 = Some(px),
+        DragTarget::FloorP1 => session.tracking.floor_p1 = Some(px),
+        DragTarget::FloorP2 => session.tracking.floor_p2 = Some(px),
+        DragTarget::TrackCenter => {
+            session
+                .tracking
+                .confirm_center(frame_idx, pts_ticks, pts_sec, px);
+        }
+        DragTarget::TrackNose => {
+            session.tracking.set_nose(frame_idx, pts_ticks, pts_sec, px);
+        }
+        DragTarget::TrackTail => {
+            session.tracking.set_tail(frame_idx, pts_ticks, pts_sec, px);
+        }
+    }
+}
+
+fn paint_tracking_overlays(
+    painter: &Painter,
+    draw_rect: Rect,
+    fw: u32,
+    fh: u32,
+    session: &VideoSession,
+) {
+    let to_screen = |pt: Point2D| pixel_to_screen(pt, draw_rect, fw, fh);
+
+    if let Some(p1) = session.tracking.calibration_p1 {
+        let s1 = to_screen(p1);
+        painter.circle_filled(s1, 4.5, theme::OVERLAY_CALIBRATION);
+        if let Some(p2) = session.tracking.calibration_p2 {
+            let s2 = to_screen(p2);
+            painter.line_segment([s1, s2], Stroke::new(2.0_f32, theme::OVERLAY_CALIBRATION));
+            painter.circle_filled(s2, 4.5, theme::OVERLAY_CALIBRATION);
+            let mid = Pos2::new((s1.x + s2.x) * 0.5, (s1.y + s2.y) * 0.5 - 10.0);
+            painter.text(
+                mid,
+                egui::Align2::CENTER_BOTTOM,
+                format!("{:.2} m", session.tracking.calibration_length_m),
+                FontId::monospace(11.5),
+                theme::OVERLAY_CALIBRATION,
+            );
+        }
+    }
+
+    if let Some(floor) = session.tracking.floor_line() {
+        match floor {
+            FloorLine::Horizontal { y_px } => {
+                let s_l = to_screen(Point2D::new(0.0, y_px));
+                let s_r = to_screen(Point2D::new(f64::from(fw), y_px));
+                painter.line_segment([s_l, s_r], Stroke::new(1.5_f32, theme::OVERLAY_FLOOR));
+                if let Some(p1) = session.tracking.floor_p1 {
+                    painter.circle_filled(to_screen(p1), 4.0, theme::OVERLAY_FLOOR);
+                }
+            }
+            FloorLine::TwoPoint { p1_px, p2_px } => {
+                let s1 = to_screen(p1_px);
+                let s2 = to_screen(p2_px);
+                painter.line_segment([s1, s2], Stroke::new(1.5_f32, theme::OVERLAY_FLOOR));
+                painter.circle_filled(s1, 4.0, theme::OVERLAY_FLOOR);
+                painter.circle_filled(s2, 4.0, theme::OVERLAY_FLOOR);
+            }
+        }
+    } else if let Some(p1) = session.tracking.floor_p1 {
+        painter.circle_filled(to_screen(p1), 4.0, theme::OVERLAY_FLOOR);
+    }
+
+    if let Some(kin) = session_kinematics(session) {
+        let confirmed = session.tracking.confirmed_samples();
+        if let (Some(first), Some(last)) = (confirmed.first(), confirmed.last()) {
+            let total_dt = (last.pts_sec - first.pts_sec).max(0.0);
+            if total_dt > 0.0 {
+                let steps = 24usize;
+                let mut curve = Vec::with_capacity(steps + 1);
+                for i in 0..=steps {
+                    let tau = total_dt * (i as f64) / (steps as f64);
+                    let x = kin.fit_x0_px + kin.fit_vx_px_per_s * tau;
+                    let y = kin.fit_y0_px
+                        + kin.fit_vy_px_per_s * tau
+                        + 0.5 * kin.fit_ay_px_per_s2 * tau * tau;
+                    curve.push(to_screen(Point2D::new(x, y)));
+                }
+                painter.add(egui::Shape::line(
+                    curve,
+                    Stroke::new(2.0_f32, theme::OVERLAY_FIT_CURVE),
+                ));
+            }
+        }
+    }
+
+    let confirmed = session.tracking.confirmed_samples();
+    let poly: Vec<Pos2> = confirmed
+        .iter()
+        .filter_map(|s| s.center_px.map(to_screen))
+        .collect();
+    if poly.len() >= 2 {
+        painter.add(egui::Shape::line(
+            poly,
+            Stroke::new(
+                1.5_f32,
+                theme::with_alpha(theme::OVERLAY_TRACK_CONFIRMED, 0.7),
+            ),
+        ));
+    }
+
+    for sample in &session.tracking.samples {
+        let is_current = sample.frame_index == session.displayed_frame;
+        if let Some(center) = sample.center_px {
+            let sc = to_screen(center);
+            let r = if is_current { 5.5 } else { 3.5 };
+            painter.circle_filled(sc, r, theme::OVERLAY_TRACK_CONFIRMED);
+            if is_current {
+                painter.circle_stroke(sc, 8.5, Stroke::new(1.5_f32, theme::TEXT_PRIMARY));
+            }
+        }
+        if is_current {
+            if let Some(cand) = sample.candidate_px {
+                let sc = to_screen(cand);
+                painter.circle_stroke(
+                    sc,
+                    7.0,
+                    Stroke::new(1.5_f32, theme::OVERLAY_TRACK_CANDIDATE),
+                );
+                painter.line_segment(
+                    [Pos2::new(sc.x - 10.0, sc.y), Pos2::new(sc.x + 10.0, sc.y)],
+                    Stroke::new(1.0_f32, theme::OVERLAY_TRACK_CANDIDATE),
+                );
+                painter.line_segment(
+                    [Pos2::new(sc.x, sc.y - 10.0), Pos2::new(sc.x, sc.y + 10.0)],
+                    Stroke::new(1.0_f32, theme::OVERLAY_TRACK_CANDIDATE),
+                );
+                painter.text(
+                    Pos2::new(sc.x + 10.0, sc.y - 10.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    "SNAP (Enter/Click)",
+                    FontId::monospace(11.0),
+                    theme::OVERLAY_TRACK_CANDIDATE,
+                );
+            }
+            if let Some(nose) = sample.nose_px {
+                let sn = to_screen(nose);
+                painter.circle_filled(sn, 4.5, theme::OVERLAY_NOSE_TAIL);
+                if let Some(tail) = sample.tail_px {
+                    let st = to_screen(tail);
+                    painter.line_segment([st, sn], Stroke::new(2.0_f32, theme::OVERLAY_NOSE_TAIL));
+                    painter.circle_stroke(st, 4.5, Stroke::new(1.5_f32, theme::OVERLAY_NOSE_TAIL));
+                }
+            } else if let Some(tail) = sample.tail_px {
+                let st = to_screen(tail);
+                painter.circle_stroke(st, 4.5, Stroke::new(1.5_f32, theme::OVERLAY_NOSE_TAIL));
+            }
+        }
+    }
+}
+
+pub fn screen_to_pixel(screen_pos: Pos2, draw_rect: Rect, frame_w: u32, frame_h: u32) -> Point2D {
+    let w = f64::from(frame_w.max(1));
+    let h = f64::from(frame_h.max(1));
+    let rw = f64::from(draw_rect.width().max(1e-3));
+    let rh = f64::from(draw_rect.height().max(1e-3));
+    let nx = (f64::from(screen_pos.x - draw_rect.left()) / rw).clamp(0.0, 1.0);
+    let ny = (f64::from(screen_pos.y - draw_rect.top()) / rh).clamp(0.0, 1.0);
+    Point2D::new(nx * w, ny * h)
+}
+
+pub fn pixel_to_screen(pixel: Point2D, draw_rect: Rect, frame_w: u32, frame_h: u32) -> Pos2 {
+    let w = f64::from(frame_w.max(1));
+    let h = f64::from(frame_h.max(1));
+    let nx = (pixel.x / w) as f32;
+    let ny = (pixel.y / h) as f32;
+    Pos2::new(
+        draw_rect.left() + nx * draw_rect.width(),
+        draw_rect.top() + ny * draw_rect.height(),
+    )
 }
 
 fn paint_compact_notice(painter: &Painter, safe_rect: Rect, notice: &str) {

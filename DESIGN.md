@@ -30,6 +30,12 @@
 | Accent Tint | `accent_tint` | `#34D39924` | `selection.bg_fill` (14% alpha) | Soft active toggle fill (borderless) |
 | Warning | `status_warn` | `#FBBF24` | `warn_fg_color` | `VFR` / `DROP` / `DUP` soft status pills |
 | Error | `status_err` | `#F87171` | `error_fg_color` | Decode errors, missing stream, clipboard failure |
+| Overlay Calibration | `overlay_calibration` | `#38BDF8` | Viewport painter | 2-point scale calibration line and handles |
+| Overlay Floor | `overlay_floor` | `#A78BFA` | Viewport painter | Optional floor reference line |
+| Overlay Track Confirmed | `overlay_track_confirmed` | `#34D399` | Viewport painter | Confirmed tracking points and polyline |
+| Overlay Track Candidate | `overlay_track_candidate` | `#FBBF24` | Viewport painter | Unconfirmed ROI snap candidate reticle |
+| Overlay Nose/Tail | `overlay_nose_tail` | `#FB7185` | Viewport painter | Pitch attitude nose-to-tail vector |
+| Overlay Fit Curve | `overlay_fit_curve` | `#34D399BF` | Viewport painter | OLS fitted launch trajectory curve |
 
 ## 3. Typography Rules (`egui::TextStyle` Mapping)
 

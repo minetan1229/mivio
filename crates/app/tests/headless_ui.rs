@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use egui::{Event, Key, Modifiers, RawInput, Rect};
 use mivio_app::adapters::PersistedPrefs;
-use mivio_app::ui::{MivioUi, ZoomMode};
+use mivio_app::ui::{pixel_to_screen, screen_to_pixel, MivioUi, ToolMode, ZoomMode};
 use mivio_core::cache::DecodedFrame;
 use mivio_core::index::{FrameIndexTable, PictureType, RawPacketMeta};
 use mivio_core::ports::{ClipboardPort, FileDialogPort, VideoMetadata};
@@ -34,6 +34,8 @@ struct MockDialog {
     video_to_pick: Option<PathBuf>,
     png_to_save: Option<PathBuf>,
     last_default_png_name: Option<String>,
+    json_to_save: Option<PathBuf>,
+    last_default_json_name: Option<String>,
 }
 
 impl FileDialogPort for MockDialog {
@@ -48,6 +50,15 @@ impl FileDialogPort for MockDialog {
     ) -> Option<PathBuf> {
         self.last_default_png_name = Some(default_name.to_string());
         self.png_to_save.take()
+    }
+
+    fn pick_save_json_path(
+        &mut self,
+        _initial_dir: Option<&Path>,
+        default_name: &str,
+    ) -> Option<PathBuf> {
+        self.last_default_json_name = Some(default_name.to_string());
+        self.json_to_save.take()
     }
 }
 
@@ -536,4 +547,150 @@ fn dar_preserved_at_scale_and_pan_is_clamped() {
     );
     assert!(clamped.x <= 400.0);
     assert!(clamped.y >= -300.0);
+}
+
+#[test]
+fn screen_pixel_coordinate_roundtrip_is_exact() {
+    let draw_rect = Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(640.0, 360.0));
+    let px = mivio_core::tracking::Point2D::new(480.0, 270.0);
+    let screen = pixel_to_screen(px, draw_rect, 1920, 1080);
+    let back = screen_to_pixel(screen, draw_rect, 1920, 1080);
+    assert!((back.x - px.x).abs() < 1e-3);
+    assert!((back.y - px.y).abs() < 1e-3);
+}
+
+#[test]
+fn semi_auto_snap_proposes_unconfirmed_candidate_and_escape_exits_mode() {
+    let mut h = Harness::boot_to_ready();
+    h.ui.tool_mode = ToolMode::TrackCenter;
+
+    if let AppPhase::Ready { session, .. } = &mut h.ui.state.phase {
+        session
+            .tracking
+            .confirm_center(0, 0, 0.0, mivio_core::tracking::Point2D::new(100.0, 80.0));
+    }
+
+    let gen_id = h.ui.state.active_generation_id;
+    let (_, _) = h.step(
+        MIN_SPLASH_MS + TRANSITION_MS + 100,
+        [1280.0, 760.0],
+        vec![Event::Key {
+            key: Key::ArrowRight,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+        vec![],
+    );
+    let (_, _) = h.step(
+        MIN_SPLASH_MS + TRANSITION_MS + 120,
+        [1280.0, 760.0],
+        vec![],
+        vec![BgEvent::FrameDecoded {
+            generation_id: gen_id,
+            target_index: 1,
+            frames: vec![make_frame(1)],
+        }],
+    );
+
+    if let AppPhase::Ready { session, .. } = &h.ui.state.phase {
+        let s1 = session.tracking.sample(1).expect("candidate proposed");
+        assert!(!s1.confirmed);
+        assert!(s1.center_px.is_none());
+        assert!(s1.candidate_px.is_some());
+    } else {
+        panic!("expected Ready phase");
+    }
+
+    let (_, _) = h.step(
+        MIN_SPLASH_MS + TRANSITION_MS + 140,
+        [1280.0, 760.0],
+        vec![Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+        vec![],
+    );
+
+    if let AppPhase::Ready { session, .. } = &h.ui.state.phase {
+        let s1 = session.tracking.sample(1).unwrap();
+        assert!(s1.confirmed);
+        assert!(s1.center_px.is_some());
+    } else {
+        panic!("expected Ready phase");
+    }
+
+    let (_, _) = h.step(
+        MIN_SPLASH_MS + TRANSITION_MS + 160,
+        [1280.0, 760.0],
+        vec![Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+        vec![],
+    );
+    assert_eq!(h.ui.tool_mode, ToolMode::Inspect);
+    assert!(matches!(h.ui.state.phase, AppPhase::Ready { .. }));
+}
+
+#[test]
+fn export_tracking_json_emits_worker_action_with_full_schema() {
+    let mut h = Harness::boot_to_ready();
+    h.ui.utc_secs_override = Some(1_798_000_000);
+    h.dialog.json_to_save = Some(PathBuf::from("clip_01_tracking.json"));
+
+    if let AppPhase::Ready { session, .. } = &mut h.ui.state.phase {
+        session.tracking.calibration_p1 = Some(mivio_core::tracking::Point2D::new(0.0, 200.0));
+        session.tracking.calibration_p2 = Some(mivio_core::tracking::Point2D::new(200.0, 200.0));
+        session.tracking.calibration_length_m = 1.0;
+        session.tracking.floor_p1 = Some(mivio_core::tracking::Point2D::new(0.0, 300.0));
+        for i in 0..5usize {
+            let entry = session.index.entry(i).unwrap();
+            let tb = session.index.time_base();
+            let pts_sec = ((i128::from(entry.pts) - i128::from(session.index.first_pts())) as f64)
+                * (tb.num() as f64)
+                / (tb.den() as f64);
+            session.tracking.confirm_center(
+                i,
+                entry.pts,
+                pts_sec,
+                mivio_core::tracking::Point2D::new(50.0 + i as f64 * 20.0, 150.0 - i as f64 * 5.0),
+            );
+        }
+        session
+            .tracking
+            .set_nose(0, 0, 0.0, mivio_core::tracking::Point2D::new(65.0, 145.0));
+        session
+            .tracking
+            .set_tail(0, 0, 0.0, mivio_core::tracking::Point2D::new(35.0, 155.0));
+    }
+
+    let mut actions = Vec::new();
+    h.ui.export_tracking_json(&mut h.dialog, &mut actions);
+    assert_eq!(
+        h.dialog.last_default_json_name.as_deref(),
+        Some("clip_01_tracking.json")
+    );
+    assert_eq!(actions.len(), 1);
+    match &actions[0] {
+        WorkerAction::SaveTrackingJson { content, .. } => {
+            assert!(content.contains("\"schema_version\": \"1.0.0\""));
+            assert!(content.contains("\"exported_at\": \"2026-12-23T04:26:40Z\""));
+            assert!(content.contains("\"scale_px_per_m\": 200.000000"));
+            assert!(content.contains("\"v0_mps\":"));
+            assert!(content.contains("\"gamma0_deg\":"));
+            assert!(content.contains("\"theta0_deg\":"));
+            assert!(content.contains("\"alpha0_deg\":"));
+            assert!(content.contains("\"h0_m\":"));
+            assert!(content.contains("\"fit_residual_px\":"));
+        }
+        other => panic!("expected SaveTrackingJson, got {other:?}"),
+    }
 }

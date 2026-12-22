@@ -24,6 +24,12 @@ pub const SHADOW_TRANSIENT: Color32 = Color32::from_rgba_premultiplied(0x00, 0x0
 pub const SHADOW_HUD: Color32 = Color32::from_rgba_premultiplied(0x00, 0x00, 0x00, 0x40);
 pub const ICON_TAIL_ACCENT: Color32 = Color32::from_rgb(0xD4, 0xF2, 0x38);
 pub const ICON_EAR_ACCENT: Color32 = Color32::from_rgb(0xFF, 0x6B, 0x8B);
+pub const OVERLAY_CALIBRATION: Color32 = Color32::from_rgb(0x38, 0xBD, 0xF8);
+pub const OVERLAY_FLOOR: Color32 = Color32::from_rgb(0xA7, 0x8B, 0xFA);
+pub const OVERLAY_TRACK_CONFIRMED: Color32 = Color32::from_rgb(0x34, 0xD3, 0x99);
+pub const OVERLAY_TRACK_CANDIDATE: Color32 = Color32::from_rgb(0xFB, 0xBF, 0x24);
+pub const OVERLAY_NOSE_TAIL: Color32 = Color32::from_rgb(0xFB, 0x71, 0x85);
+pub const OVERLAY_FIT_CURVE: Color32 = Color32::from_rgba_premultiplied(0x28, 0x9E, 0x73, 0xBF);
 
 pub const RADIUS_DOCK: f32 = 14.0;
 pub const RADIUS_CARD: f32 = 12.0;

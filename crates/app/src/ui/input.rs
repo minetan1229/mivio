@@ -4,7 +4,7 @@ use egui::{Event, Key, Vec2};
 use mivio_core::ports::{ClipboardPort, FileDialogPort};
 use mivio_core::state::{AppPhase, WorkerAction};
 
-use super::{MivioUi, ZoomMode, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP_FACTOR};
+use super::{MivioUi, ToolMode, ZoomMode, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP_FACTOR};
 
 impl MivioUi {
     pub(super) fn handle_dropped_files(
@@ -54,6 +54,17 @@ impl MivioUi {
             return;
         }
 
+        if self.calibration_input_focused {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+                ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+            }
+            return;
+        }
+
         let ctrl_o = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::O));
         if ctrl_o {
             self.trigger_open_dialog(dialog, actions);
@@ -62,7 +73,13 @@ impl MivioUi {
 
         let escape = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
         if escape {
-            self.state.cancel_current();
+            if self.tool_mode != ToolMode::Inspect {
+                self.tool_mode = ToolMode::Inspect;
+                self.drag_target = None;
+                self.state.status_notice = Some("Exited measurement mode".to_string());
+            } else {
+                self.state.cancel_current();
+            }
             return;
         }
 
@@ -103,6 +120,21 @@ impl MivioUi {
         });
         if open_jump {
             self.open_jump_modal();
+            return;
+        }
+
+        if self.tool_mode == ToolMode::TrackCenter
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))
+        {
+            if let AppPhase::Ready { session, .. } = &mut self.state.phase {
+                if session.tracking.confirm_candidate(session.displayed_frame) {
+                    self.last_confirmed_frame_for_snap = session.current_frame.clone();
+                    self.state.status_notice = Some(format!(
+                        "Confirmed center at frame #{}",
+                        session.displayed_frame
+                    ));
+                }
+            }
             return;
         }
 
