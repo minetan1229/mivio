@@ -84,6 +84,10 @@ pub trait FrameDecoder: Send {
 
 pub trait ClockSource: Send + Sync {
     fn now_ms(&self) -> u64;
+
+    fn now_utc_secs(&self) -> u64 {
+        0
+    }
 }
 
 pub trait ClipboardPort {
@@ -94,6 +98,11 @@ pub trait ClipboardPort {
 pub trait FileDialogPort {
     fn pick_video_file(&mut self, initial_dir: Option<&Path>) -> Option<PathBuf>;
     fn pick_save_png_path(
+        &mut self,
+        initial_dir: Option<&Path>,
+        default_name: &str,
+    ) -> Option<PathBuf>;
+    fn pick_save_json_path(
         &mut self,
         initial_dir: Option<&Path>,
         default_name: &str,

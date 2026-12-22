@@ -6,8 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::cache::{DecodedFrame, FrameCache, DEFAULT_CACHE_BUDGET_BYTES};
+use crate::cfr_quality::{evaluate_cfr_quality, CfrQualityReport, DEFAULT_CFR_TOLERANCE_US};
 use crate::index::FrameIndexTable;
 use crate::ports::{DecodeError, VideoMetadata};
+use crate::tracking::TrackingSession;
 
 pub const MIN_SPLASH_MS: u64 = 350;
 pub const TRANSITION_MS: u64 = 160;
@@ -89,6 +91,10 @@ pub enum WorkerAction {
         path: PathBuf,
         frame: Arc<DecodedFrame>,
     },
+    SaveTrackingJson {
+        path: PathBuf,
+        content: String,
+    },
 }
 
 #[derive(Debug)]
@@ -106,6 +112,8 @@ pub struct VideoSession {
     pub in_flight: bool,
     pub pending_target: Option<usize>,
     pub last_repeat_ms: Option<u64>,
+    pub cfr_report: CfrQualityReport,
+    pub tracking: TrackingSession,
 }
 
 impl VideoSession {
@@ -117,6 +125,7 @@ impl VideoSession {
     ) -> Self {
         let mut cache = FrameCache::new(budget_bytes);
         cache.insert(frame0.clone());
+        let cfr_report = evaluate_cfr_quality(&index, None, DEFAULT_CFR_TOLERANCE_US);
         Self {
             metadata,
             index,
@@ -131,6 +140,8 @@ impl VideoSession {
             in_flight: false,
             pending_target: None,
             last_repeat_ms: None,
+            cfr_report,
+            tracking: TrackingSession::default(),
         }
     }
 

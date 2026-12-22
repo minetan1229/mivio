@@ -1,6 +1,11 @@
 pub mod cache;
+pub mod cfr_quality;
 pub mod format;
 pub mod index;
+pub mod kinematics;
 pub mod ports;
+pub mod sidecar_json;
+pub mod snap;
 pub mod state;
 pub mod time;
+pub mod tracking;
