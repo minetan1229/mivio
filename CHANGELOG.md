@@ -2,6 +2,25 @@
 
 All notable changes to `mivio` are documented in this file.
 
+## [1.1.0] - 2026-12-23
+
+### Added
+
+- **60fps 2D Semi-Automatic Tracking, Kinematics & Sidecar JSON (`ADR 0005`)**:
+  - Pure-integer (`i128`) `±1 ms` CFR quality evaluator (`cfr_quality.rs`) for both full-stream and tracked-window intervals without altering the existing `FrameIndexTable` or 11-column TSV/CSV export.
+  - 2-point physical scale calibration with non-square SAR correction and optional 1-point horizontal or 2-point tilted floor reference line (`tracking.rs`).
+  - 4–6 consecutive frame OLS kinematics solver (`kinematics.rs`) combining linear-X and free-quadratic-Y regression (`v0_mps`, `gamma0_deg`, `theta0_deg`, `alpha0_deg`, `h0_m`, `ay_mps2`, `fit_residual_px`) with flight-direction auto-detection and manual override.
+  - Zero-dependency lightweight ROI snap assist (`snap.rs`) using frame-difference and border-ring background subtraction, rendered as an unconfirmed dashed candidate requiring explicit `Enter` / button confirmation.
+  - Zero-dependency `snake_case` sidecar JSON serializer (`sidecar_json.rs`) with ISO8601 UTC `exported_at`, `pts_ticks`, and async worker export (`WorkerAction::SaveTrackingJson`).
+  - Interactive viewport overlays (`viewport.rs`), Inspector **2D Tracking (60fps)** panel (`tracking_panel.rs`), and 6 overlay color tokens in `theme.rs` and `DESIGN.md`.
+- **Windows Installer & Unified Packaging**:
+  - Added Inno Setup 6 Windows installer (`tools/mivio.iss` -> `mivio-windows-x64-setup.exe`) to CI and GitHub Release workflows alongside the portable ZIP (`tools/package_windows.ps1`), release tag vs. `Cargo.toml` version verification, and Wayland support on Linux.
+
+### Changed
+
+- Added seek-free sequential forward decoding, `Arc`-shared `FrameIndexTable`, cached timeline buckets/spans, measured HUD galleys, and off-UI-thread font/PNG I/O.
+- Split `crates/core/src/state/mod.rs` into cohesive submodules (`mod`, `boot`, `events`, `playback`, `tests`).
+
 ## [1.0.2] - 2026-12-16
 
 ### Fixed

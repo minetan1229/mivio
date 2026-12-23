@@ -5,7 +5,7 @@
 ```text
 mivio/
 ├── crates/
-│   ├── core/             # Pure Rust (zero FFI, zero GUI): Rational time, FrameIndexTable, LRU FrameCache, MeasurementFormatter, AppState machine, Ports
+│   ├── core/             # Pure Rust (zero deps, zero FFI, zero GUI): Rational time, FrameIndexTable, LRU FrameCache, MeasurementFormatter, CFR quality, 2D tracking/kinematics/snap/sidecar JSON, modular AppState machine, Ports
 │   ├── decoder-ffmpeg/   # FFmpeg Adapter: libav* wrapper, DisplayMatrix rotation, swscale color fidelity, synthetic oracle integration tests
 │   └── app/              # Thin UI: eframe/egui, theme.rs, Painter timeline & boot loader, OS adapters (Clipboard/FileDialog/Clock)
 ├── docs/
@@ -88,6 +88,7 @@ Given adjacent PTS deltas `d_i = pts[i] - pts[i-1]` for `i = 1..N-1`:
 | Jump to frame | `Ctrl+G` | `G` |
 | Play / Pause | `Space` | — |
 | Set / Clear / Jump `T0` | `T` / `Shift+T` / `Ctrl+T` (`J`) | — |
+| Confirm ROI Snap (Center mode) | `Enter` | `Confirm Snap` button |
 | Zoom In / Out | `+` (`=`) / `-` | Mouse wheel (cursor-centered) |
 | Pan | — | Left / Middle drag |
 | Fit / 100% Physical | `F` (`0` / `Ctrl+0`) / `1` (`Ctrl+1`) | — |
@@ -111,3 +112,10 @@ Given adjacent PTS deltas `d_i = pts[i] - pts[i-1]` for `i = 1..N-1`:
   5. Bounded Repeat Backpressure (`!in_flight` + `33 ms` gate + immediate stop on release).
   6. Deterministic Rational Formatting & VFR/DROP/DUP classification.
   7. Boot & Cancel Liveness (no deadlock across all boot paths; `Esc` cancels immediately).
+
+## 7. 60fps 2D Tracking, Kinematics & Sidecar JSON (`ADR 0005`)
+
+- **Strict Backward Compatibility**: `FrameIndexTable` (`index.rs`) and the fixed 11-column TSV/CSV format (`format.rs`) remain untouched; 2D tracking layers cleanly on top inside `crates/core` with zero added crate dependencies.
+- **CFR `±1 ms` Quality (`cfr_quality.rs`)**: Evaluates adjacent PTS deltas via `i128` integer arithmetic for both the full stream and tracked span.
+- **Coordinate System & OLS Kinematics (`tracking.rs`, `kinematics.rs`, `snap.rs`)**: Stores coordinates in upright source-pixel space (`DecodedFrame`), applies SAR scaling for non-square pixels, assists frame-to-frame placement with an unconfirmed ROI snap candidate, and solves 4–6 frame linear-X + free-quadratic-Y OLS (`v0_mps`, `gamma0_deg`, `theta0_deg`, `alpha0_deg`, `h0_m`, `ay_mps2`, `fit_residual_px`).
+- **Async Sidecar JSON (`sidecar_json.rs`)**: Hand-written `snake_case` serializer with ISO8601 UTC timestamps (`civil_from_days`) written off the UI thread via `WorkerAction::SaveTrackingJson`. See `docs/adr/0005-2d-tracking-and-kinematics.md` for full sign conventions and mathematical formulas.

@@ -9,6 +9,13 @@
 - Lossless PNG save, opaque RGBA clipboard copy (with Windows lock retry), 11-column TSV/CSV copy.
 - Full automated verification: comment-ban checker, `rustfmt`, `clippy -D warnings`, headless core/UI tests, synthetic FFmpeg color-code oracle suite, and Windows CI portable ZIP build.
 
+## v1.1 (2D Kinematics Tracking & Windows Installer)
+
+- Pure-integer (`i128`) `±1 ms` CFR quality verification (`cfr_quality.rs`) for full stream and tracked span.
+- Semi-automatic 60fps 2D tracking (`tracking.rs`, `snap.rs`): 2-point scale calibration with SAR correction, optional 1-pt/2-pt floor reference, human-confirmed ROI snap assist, and optional nose/tail attitude marking.
+- 4–6 frame linear-X + free-quadratic-Y OLS kinematics (`kinematics.rs`) and zero-dependency `snake_case` sidecar JSON export (`sidecar_json.rs`, see `docs/adr/0005-2d-tracking-and-kinematics.md`).
+- Inno Setup 6 Windows installer (`mivio-windows-x64-setup.exe`) alongside the portable ZIP distribution.
+
 ## v1 Explicit Non-Goals (YAGNI)
 
 - Audio playback, audio waveform display, or multi-track switching (see `docs/adr/0001-defer-audio-in-v1.md`).
