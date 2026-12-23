@@ -1,0 +1,340 @@
+use super::*;
+use crate::index::{PictureType, RawPacketMeta};
+use crate::time::Rational;
+
+fn sample_meta() -> VideoMetadata {
+    VideoMetadata {
+        file_name: "sample.mp4".to_string(),
+        path: PathBuf::from("sample.mp4"),
+        width: 16,
+        height: 16,
+        sar_num: 1,
+        sar_den: 1,
+        rotation_degrees: 0,
+        codec_name: "h264".to_string(),
+        pixel_format: "yuv420p".to_string(),
+        is_hdr: false,
+        avg_frame_rate: Rational::new(30, 1),
+        r_frame_rate: Rational::new(30, 1),
+    }
+}
+
+fn sample_index(count: usize) -> FrameIndexTable {
+    let tb = Rational::new(1, 1000).unwrap();
+    let packets: Vec<RawPacketMeta> = (0..count)
+        .map(|i| RawPacketMeta {
+            pts: Some(i as i64 * 33),
+            dts: Some(i as i64 * 33),
+            duration: Some(33),
+            is_keyframe: i % 10 == 0,
+            pkt_pos: Some(0),
+            pkt_size: 256,
+        })
+        .collect();
+    FrameIndexTable::from_packets(tb, &packets).unwrap()
+}
+
+fn frame(index: usize, bytes: usize) -> Arc<DecodedFrame> {
+    Arc::new(DecodedFrame {
+        index,
+        pts: index as i64 * 33,
+        width: 16,
+        height: 16,
+        picture_type: PictureType::I,
+        rgba: vec![index as u8; bytes],
+    })
+}
+
+fn boot_to_ready(count: usize, budget: usize) -> AppState {
+    let mut state = AppState::with_cache_budget(0, Some(PathBuf::from("a.mp4")), budget);
+    let _ = state.handle_bg_event(BgEvent::ConfigLoaded, 50);
+    let actions = state.handle_bg_event(BgEvent::FfmpegInitOk, 100);
+    assert_eq!(actions.len(), 1);
+    let gen_id = state.active_generation_id;
+    let _ = state.handle_bg_event(
+        BgEvent::LoadComplete {
+            generation_id: gen_id,
+            metadata: Box::new(sample_meta()),
+            index: Arc::new(sample_index(count)),
+            frame0: frame(0, 64),
+        },
+        200,
+    );
+    let _ = state.tick(MIN_SPLASH_MS);
+    let _ = state.tick(MIN_SPLASH_MS + TRANSITION_MS);
+    assert!(matches!(state.phase, AppPhase::Ready { .. }));
+    state
+}
+
+#[test]
+fn invariant_generation_isolation_drops_stale_events() {
+    let mut state = boot_to_ready(10, 4096);
+    let stale_gen = state.active_generation_id.wrapping_add(99);
+    let _ = state.handle_bg_event(
+        BgEvent::FrameDecoded {
+            generation_id: stale_gen,
+            target_index: 5,
+            frames: vec![frame(5, 64)],
+        },
+        600,
+    );
+    let _ = state.handle_bg_event(
+        BgEvent::LoadFailed {
+            generation_id: stale_gen,
+            error: DecodeError::NoVideoStream,
+        },
+        601,
+    );
+    if let AppPhase::Ready { session, .. } = &state.phase {
+        assert_eq!(session.displayed_frame, 0);
+        assert!(!session.cache.contains(5));
+    } else {
+        panic!("stale events corrupted Ready phase");
+    }
+}
+
+#[test]
+fn invariant_strict_cache_cap_and_oversized_frame_handling() {
+    let mut state = boot_to_ready(20, 200);
+    let gen_id = state.active_generation_id;
+    for idx in 1..20 {
+        let _ = state.jump_to(idx);
+        let bytes = if idx == 10 { 500 } else { 64 };
+        let _ = state.handle_bg_event(
+            BgEvent::FrameDecoded {
+                generation_id: gen_id,
+                target_index: idx,
+                frames: vec![frame(idx, bytes)],
+            },
+            600 + idx as u64,
+        );
+        if let AppPhase::Ready { session, .. } = &state.phase {
+            assert!(session.cache.used_bytes() <= 200);
+            assert_eq!(session.displayed_frame, idx);
+            assert_eq!(session.current_frame.as_ref().unwrap().index, idx);
+        }
+    }
+}
+
+#[test]
+fn invariant_playback_exclusivity_and_bounded_repeat_backpressure() {
+    let mut state = boot_to_ready(30, 4096);
+    let _ = state.toggle_play(600);
+    if let AppPhase::Ready { session, .. } = &state.phase {
+        assert!(session.is_playing);
+    }
+    let action = state.step(1);
+    assert!(action.is_some());
+    if let AppPhase::Ready { session, .. } = &state.phase {
+        assert!(!session.is_playing);
+        assert!(session.in_flight);
+    }
+    for k in 0..100 {
+        assert!(state.step_hold_repeat(1, 700 + k * 40).is_none());
+    }
+    if let AppPhase::Ready { session, .. } = &state.phase {
+        assert_eq!(session.target_frame, 1);
+    }
+    state.release_key_hold();
+}
+
+#[test]
+fn invariant_boot_liveness_and_cancel_with_pending_drop() {
+    let mut state = AppState::new(0, None);
+    let _ = state.open_file(PathBuf::from("dropped.mp4"));
+    let _ = state.handle_bg_event(BgEvent::ConfigLoaded, 10);
+    let _ = state.handle_bg_event(BgEvent::FfmpegInitOk, 20);
+    let _ = state.tick(MIN_SPLASH_MS);
+    let actions = state.tick(MIN_SPLASH_MS + TRANSITION_MS);
+    assert_eq!(actions.len(), 1);
+    assert!(matches!(state.phase, AppPhase::LoadingVideo { .. }));
+    assert!(state.needs_repaint());
+    assert_eq!(
+        state.next_repaint_delay_ms(MIN_SPLASH_MS + TRANSITION_MS),
+        Some(16)
+    );
+    let token = state.cancel_token.clone();
+    state.cancel_current();
+    assert!(token.load(Ordering::Acquire));
+    assert!(matches!(state.phase, AppPhase::Idle));
+    assert!(!state.needs_repaint());
+}
+
+#[test]
+fn property_random_navigation_preserves_all_core_invariants() {
+    let mut state = boot_to_ready(40, 256);
+    let mut seed: u64 = 0x5EED_CAFE_1234_5678;
+    let gen_id = state.active_generation_id;
+
+    for step_i in 0..200u64 {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let op = seed % 6;
+        let arg = ((seed >> 16) % 50) as usize;
+        let action = match op {
+            0 => state.step(1),
+            1 => state.step(-1),
+            2 => state.step(10),
+            3 => state.jump_to(arg),
+            4 => {
+                state.set_t0();
+                None
+            }
+            _ => state.jump_t0(),
+        };
+        if let Some(WorkerAction::DecodeTarget {
+            generation_id,
+            keyframe_index,
+            target_index,
+            ..
+        }) = action
+        {
+            let decoded: Vec<Arc<DecodedFrame>> = (keyframe_index..=target_index)
+                .map(|i| frame(i, 64))
+                .collect();
+            let _ = state.handle_bg_event(
+                BgEvent::FrameDecoded {
+                    generation_id,
+                    target_index,
+                    frames: decoded,
+                },
+                1000 + step_i,
+            );
+        }
+        if let AppPhase::Ready { session, .. } = &state.phase {
+            assert!(session.cache.used_bytes() <= 256);
+            assert!(session.displayed_frame < session.total_frames());
+            assert!(session.target_frame < session.total_frames());
+            assert!(session.t0_frame.is_none_or(|t| t < session.total_frames()));
+            assert!(!session.is_playing);
+            assert_eq!(gen_id, state.active_generation_id);
+        }
+    }
+}
+
+#[test]
+fn load_complete_during_transitioning_promotes_next_phase() {
+    let mut state = AppState::with_cache_budget(0, Some(PathBuf::from("a.mp4")), 1024);
+    let _ = state.handle_bg_event(BgEvent::ConfigLoaded, 50);
+    let _ = state.handle_bg_event(BgEvent::FfmpegInitOk, 100);
+    let gen_id = state.active_generation_id;
+    let _ = state.tick(MIN_SPLASH_MS);
+    assert!(matches!(state.phase, AppPhase::Transitioning { .. }));
+
+    let _ = state.handle_bg_event(
+        BgEvent::LoadComplete {
+            generation_id: gen_id,
+            metadata: Box::new(sample_meta()),
+            index: Arc::new(sample_index(5)),
+            frame0: frame(0, 64),
+        },
+        MIN_SPLASH_MS + 50,
+    );
+    let _ = state.tick(MIN_SPLASH_MS + TRANSITION_MS + 10);
+    assert!(matches!(state.phase, AppPhase::Ready { .. }));
+}
+
+#[test]
+fn decode_failure_and_missing_target_recover_ready_session() {
+    let mut state = boot_to_ready(10, 4096);
+    let gen_id = state.active_generation_id;
+
+    let act = state.step(1);
+    assert!(act.is_some());
+    let _ = state.handle_bg_event(
+        BgEvent::DecodeFailed {
+            generation_id: gen_id,
+            target_index: 1,
+            error: DecodeError::DecodeFailed("corrupt packet".to_string()),
+        },
+        600,
+    );
+    if let AppPhase::Ready { session, .. } = &state.phase {
+        assert!(!session.in_flight);
+        assert_eq!(session.target_frame, 0);
+        assert!(!session.is_playing);
+    } else {
+        panic!("expected Ready");
+    }
+    assert!(state.status_notice.is_some());
+
+    let act2 = state.step(2);
+    assert!(act2.is_some());
+    let _ = state.handle_bg_event(
+        BgEvent::FrameDecoded {
+            generation_id: gen_id,
+            target_index: 2,
+            frames: vec![frame(1, 64)],
+        },
+        650,
+    );
+    if let AppPhase::Ready { session, .. } = &state.phase {
+        assert!(!session.in_flight);
+        assert_eq!(session.target_frame, session.displayed_frame);
+        assert!(!session.is_playing);
+    } else {
+        panic!("expected Ready");
+    }
+}
+
+#[test]
+fn playback_60fps_anchor_sync_avoids_half_speed_drift() {
+    let tb = Rational::new(1, 60000).unwrap();
+    let packets: Vec<RawPacketMeta> = (0..70)
+        .map(|i| RawPacketMeta {
+            pts: Some(i * 1000),
+            dts: Some(i * 1000),
+            duration: Some(1000),
+            is_keyframe: i % 10 == 0,
+            pkt_pos: Some(0),
+            pkt_size: 256,
+        })
+        .collect();
+    let index = FrameIndexTable::from_packets(tb, &packets).unwrap();
+    let mut state = AppState::with_cache_budget(0, Some(PathBuf::from("60fps.mp4")), 65536);
+    let _ = state.handle_bg_event(BgEvent::ConfigLoaded, 10);
+    let _ = state.handle_bg_event(BgEvent::FfmpegInitOk, 20);
+    let gen_id = state.active_generation_id;
+    let _ = state.handle_bg_event(
+        BgEvent::LoadComplete {
+            generation_id: gen_id,
+            metadata: Box::new(sample_meta()),
+            index: Arc::new(index),
+            frame0: frame(0, 64),
+        },
+        30,
+    );
+    let _ = state.tick(MIN_SPLASH_MS);
+    let _ = state.tick(MIN_SPLASH_MS + TRANSITION_MS);
+    let start_ms = 1000;
+    let _ = state.toggle_play(start_ms);
+    for tick_i in 1..=63u64 {
+        let now = start_ms + tick_i * 16;
+        let actions = state.tick(now);
+        for act in actions {
+            if let WorkerAction::DecodeTarget {
+                generation_id,
+                target_index,
+                ..
+            } = act
+            {
+                let _ = state.handle_bg_event(
+                    BgEvent::FrameDecoded {
+                        generation_id,
+                        target_index,
+                        frames: vec![frame(target_index, 64)],
+                    },
+                    now,
+                );
+            }
+        }
+    }
+    if let AppPhase::Ready { session, .. } = &state.phase {
+        assert!(
+            session.displayed_frame >= 58,
+            "expected ~60fps progress near frame 60, got {}",
+            session.displayed_frame
+        );
+    } else {
+        panic!("expected Ready");
+    }
+}
