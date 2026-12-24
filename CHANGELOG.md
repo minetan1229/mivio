@@ -2,6 +2,12 @@
 
 All notable changes to `mivio` are documented in this file.
 
+## [1.2.2] - 2026-12-24
+
+### Fixed
+
+- **Boot Logo `m` Stroke Overlap**: Split the animated cat-`m` splash mark in `crates/app/src/ui/boot.rs` into two separate non-reversing subpaths matching `assets/icon.svg` (removing the 180° center-stem reversal and redundant interior joint circles) and blended fade-in colors over `BG_CANVAS` so the `m` renders cleanly without overlapping miter or alpha seams.
+
 ## [1.2.1] - 2026-12-24
 
 ### Fixed

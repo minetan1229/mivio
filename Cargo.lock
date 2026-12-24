@@ -1651,7 +1651,7 @@ dependencies = [
 
 [[package]]
 name = "mivio"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "arboard",
  "eframe",
@@ -1669,11 +1669,11 @@ dependencies = [
 
 [[package]]
 name = "mivio-core"
-version = "1.2.1"
+version = "1.2.2"
 
 [[package]]
 name = "mivio-decoder-ffmpeg"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "cc",
  "mivio-core",
