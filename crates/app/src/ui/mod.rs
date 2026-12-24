@@ -2,6 +2,7 @@ mod boot;
 mod input;
 mod inspector;
 mod timeline;
+mod titlebar;
 mod tracking_panel;
 mod viewport;
 
@@ -206,12 +207,16 @@ impl MivioUi {
         self.sync_frame_texture(ctx);
         self.maybe_propose_snap_candidate();
 
+        titlebar::handle_window_resize_and_border(ctx);
+
         let transition_alpha = self.state.transition_alpha(now_ms);
         match &self.state.phase {
             AppPhase::Booting { .. } => {
+                titlebar::render_boot_titlebar(ctx);
                 self.render_boot_screen(ctx, 1.0, now_ms);
             }
             AppPhase::Transitioning { next, .. } => {
+                titlebar::render_boot_titlebar(ctx);
                 self.render_phase_preview(ctx, next);
                 if let Some(alpha) = transition_alpha {
                     self.render_boot_overlay(ctx, alpha, now_ms);
@@ -604,25 +609,25 @@ impl MivioUi {
         actions: &mut Vec<WorkerAction>,
     ) {
         let compact = ctx.screen_rect().width() < theme::COMPACT_WIDTH_THRESHOLD;
+        let is_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         egui::TopBottomPanel::top("mivio_top_bar")
             .exact_height(theme::TOP_BAR_HEIGHT)
             .frame(
                 Frame::none()
-                    .fill(theme::BG_PANEL)
-                    .inner_margin(Margin::symmetric(14.0, 4.0)),
+                    .fill(theme::BG_CANVAS)
+                    .inner_margin(Margin::symmetric(12.0, 4.0)),
             )
             .show(ctx, |ui| {
+                let bar_rect = ui.max_rect();
+                ui.painter().line_segment(
+                    [
+                        egui::Pos2::new(bar_rect.left() - 12.0, bar_rect.bottom() + 4.0),
+                        egui::Pos2::new(bar_rect.right() + 12.0, bar_rect.bottom() + 4.0),
+                    ],
+                    Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
+                );
                 ui.horizontal_centered(|ui| {
-                    ui.label(
-                        RichText::new("mivio")
-                            .strong()
-                            .size(14.5)
-                            .color(theme::TEXT_PRIMARY),
-                    );
-                    let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                    ui.painter()
-                        .circle_filled(dot_rect.center(), 3.5, theme::ACCENT_PRIMARY);
-
+                    titlebar::paint_titlebar_brand(ui);
                     ui.add_space(4.0);
 
                     if ui
@@ -698,6 +703,11 @@ impl MivioUi {
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if !is_fullscreen {
+                            titlebar::render_window_controls(ui, ctx);
+                            ui.add_space(6.0);
+                        }
+
                         let inspector_btn = ui
                             .add(toggle_button("Inspector", self.state.detail_panel_open))
                             .on_hover_text("Toggle Detail Card (D / Tab)");
@@ -728,6 +738,15 @@ impl MivioUi {
                                 ZoomMode::Scale(_) => ZoomMode::Fit,
                             };
                             self.pan_offset = Vec2::ZERO;
+                        }
+
+                        let rem = ui.available_size();
+                        if rem.x > 8.0 {
+                            let (_, drag_resp) = ui.allocate_exact_size(
+                                Vec2::new(rem.x, ui.available_height()),
+                                Sense::click_and_drag(),
+                            );
+                            titlebar::handle_drag_response(ctx, &drag_resp);
                         }
                     });
                 });

@@ -82,6 +82,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("mivio")
+            .with_decorations(false)
             .with_icon(egui::IconData {
                 rgba: icon_rgba,
                 width: icon_w,
