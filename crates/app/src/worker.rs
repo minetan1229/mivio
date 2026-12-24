@@ -7,6 +7,7 @@ use mivio_core::cache::DecodedFrame;
 use mivio_core::index::FrameIndexTable;
 use mivio_core::ports::{DecodeError, FrameDecoder};
 use mivio_core::state::{BgEvent, LoadPhase, WorkerAction};
+use mivio_core::update::UpdateReleaseInfo;
 use mivio_decoder_ffmpeg::{init_ffmpeg, FfmpegDecoder};
 
 enum WorkerCommand {
@@ -30,6 +31,7 @@ enum WorkerCommand {
         path: PathBuf,
         content: String,
     },
+    InstallUpdate(UpdateReleaseInfo),
     Shutdown,
 }
 
@@ -96,6 +98,7 @@ impl WorkerHandle {
             WorkerAction::SaveTrackingJson { path, content } => {
                 WorkerCommand::SaveTrackingJson { path, content }
             }
+            WorkerAction::InstallUpdate(info) => WorkerCommand::InstallUpdate(info),
         };
         let _ = self.tx.send(cmd);
     }
@@ -143,6 +146,33 @@ fn worker_loop(
                 send_event(&evt_tx, &ctx, BgEvent::FfmpegInitOk);
                 let font = crate::adapters::load_system_cjk_font();
                 send_event(&evt_tx, &ctx, BgEvent::FontsLoaded(font));
+                let upd_tx = evt_tx.clone();
+                let upd_ctx = ctx.clone();
+                let _ = thread::Builder::new()
+                    .name("mivio-update-check".to_string())
+                    .spawn(move || {
+                        if let Some(info) =
+                            crate::updater::check_latest_release(env!("CARGO_PKG_VERSION"))
+                        {
+                            send_event(&upd_tx, &upd_ctx, BgEvent::UpdateAvailable(info));
+                        }
+                    });
+            }
+            WorkerCommand::InstallUpdate(info) => {
+                let upd_tx = evt_tx.clone();
+                let upd_ctx = ctx.clone();
+                let _ = thread::Builder::new()
+                    .name("mivio-update-download".to_string())
+                    .spawn(
+                        move || match crate::updater::download_verify_and_launch(&info) {
+                            Ok(path) => {
+                                send_event(&upd_tx, &upd_ctx, BgEvent::UpdateLaunched(path));
+                            }
+                            Err(err) => {
+                                send_event(&upd_tx, &upd_ctx, BgEvent::UpdateFailed(err));
+                            }
+                        },
+                    );
             }
             WorkerCommand::Load {
                 generation_id,

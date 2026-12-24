@@ -26,6 +26,7 @@ use mivio_core::sidecar_json::{
 };
 use mivio_core::snap::{suggest_next_center, DEFAULT_SNAP_ROI_RADIUS_PX};
 use mivio_core::state::{AppPhase, AppState, BgEvent, WorkerAction};
+use mivio_core::update::UpdateReleaseInfo;
 
 use crate::adapters::PersistedPrefs;
 use crate::theme;
@@ -118,6 +119,10 @@ pub struct MivioUi {
     drag_target: Option<DragTarget>,
     last_snap_frame_key: Option<(u64, usize)>,
     last_confirmed_frame_for_snap: Option<Arc<DecodedFrame>>,
+    pub available_update: Option<UpdateReleaseInfo>,
+    pub update_modal_open: bool,
+    pub update_downloading: bool,
+    pub update_error: Option<String>,
 }
 
 impl MivioUi {
@@ -148,6 +153,10 @@ impl MivioUi {
             drag_target: None,
             last_snap_frame_key: None,
             last_confirmed_frame_for_snap: None,
+            available_update: None,
+            update_modal_open: false,
+            update_downloading: false,
+            update_error: None,
         }
     }
 
@@ -166,39 +175,64 @@ impl MivioUi {
 
         let mut actions = Vec::new();
         for evt in bg_events {
-            if let BgEvent::FontsLoaded(font) = evt {
-                if let Some((name, bytes)) = font {
-                    theme::install_font_bytes(ctx, name, bytes);
+            match evt {
+                BgEvent::FontsLoaded(font) => {
+                    if let Some((name, bytes)) = font {
+                        theme::install_font_bytes(ctx, name, bytes);
+                    }
+                    continue;
                 }
-                continue;
+                BgEvent::UpdateAvailable(info) => {
+                    self.available_update = Some(info);
+                    continue;
+                }
+                BgEvent::UpdateLaunched(path) => {
+                    self.update_downloading = false;
+                    self.update_modal_open = false;
+                    self.update_error = None;
+                    if cfg!(target_os = "windows") {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    } else {
+                        self.state.status_notice =
+                            Some(format!("Verified installer saved: {}", path.display()));
+                    }
+                    continue;
+                }
+                BgEvent::UpdateFailed(err) => {
+                    self.update_downloading = false;
+                    self.update_error = Some(err);
+                    continue;
+                }
+                evt => {
+                    match &evt {
+                        BgEvent::LoadComplete {
+                            generation_id,
+                            metadata,
+                            ..
+                        } if *generation_id == self.state.active_generation_id => {
+                            self.prefs.record_opened_file(&metadata.path);
+                            self.zoom_mode = ZoomMode::Fit;
+                            self.pan_offset = Vec2::ZERO;
+                            self.timeline_buckets = None;
+                            self.cached_spans = None;
+                            self.tool_mode = ToolMode::Inspect;
+                            self.calibration_length_input = "1.00".to_string();
+                            self.calibration_input_focused = false;
+                            self.drag_target = None;
+                            self.last_snap_frame_key = None;
+                            self.last_confirmed_frame_for_snap = None;
+                        }
+                        BgEvent::LoadFailed {
+                            generation_id,
+                            error: DecodeError::FileNotFound(missing),
+                        } if *generation_id == self.state.active_generation_id => {
+                            self.prefs.remove_recent_file(Path::new(missing));
+                        }
+                        _ => {}
+                    }
+                    actions.extend(self.state.handle_bg_event(evt, now_ms));
+                }
             }
-            match &evt {
-                BgEvent::LoadComplete {
-                    generation_id,
-                    metadata,
-                    ..
-                } if *generation_id == self.state.active_generation_id => {
-                    self.prefs.record_opened_file(&metadata.path);
-                    self.zoom_mode = ZoomMode::Fit;
-                    self.pan_offset = Vec2::ZERO;
-                    self.timeline_buckets = None;
-                    self.cached_spans = None;
-                    self.tool_mode = ToolMode::Inspect;
-                    self.calibration_length_input = "1.00".to_string();
-                    self.calibration_input_focused = false;
-                    self.drag_target = None;
-                    self.last_snap_frame_key = None;
-                    self.last_confirmed_frame_for_snap = None;
-                }
-                BgEvent::LoadFailed {
-                    generation_id,
-                    error: DecodeError::FileNotFound(missing),
-                } if *generation_id == self.state.active_generation_id => {
-                    self.prefs.remove_recent_file(Path::new(missing));
-                }
-                _ => {}
-            }
-            actions.extend(self.state.handle_bg_event(evt, now_ms));
         }
         actions.extend(self.state.tick(now_ms));
 
@@ -229,6 +263,9 @@ impl MivioUi {
 
         if self.jump_modal_open {
             self.render_jump_modal(ctx, &mut actions);
+        }
+        if self.update_modal_open {
+            self.render_update_modal(ctx, &mut actions);
         }
 
         if self.state.status_notice != self.last_notice_text {
@@ -708,6 +745,32 @@ impl MivioUi {
                             ui.add_space(6.0);
                         }
 
+                        if let Some(info) = &self.available_update {
+                            let label = if self.update_downloading {
+                                "Updating...".to_string()
+                            } else {
+                                format!("Update v{}", info.version)
+                            };
+                            let pill = egui::Button::new(
+                                RichText::new(label)
+                                    .small()
+                                    .strong()
+                                    .color(theme::ACCENT_PRIMARY),
+                            )
+                            .fill(theme::ACCENT_TINT)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER_FOCUS))
+                            .rounding(Rounding::same(theme::RADIUS_PILL));
+                            if ui
+                                .add(pill)
+                                .on_hover_text("新しいバージョンを確認・更新")
+                                .clicked()
+                            {
+                                self.update_error = None;
+                                self.update_modal_open = true;
+                            }
+                            ui.add_space(4.0);
+                        }
+
                         let inspector_btn = ui
                             .add(toggle_button("Inspector", self.state.detail_panel_open))
                             .on_hover_text("Toggle Detail Card (D / Tab)");
@@ -751,6 +814,91 @@ impl MivioUi {
                     });
                 });
             });
+    }
+    fn render_update_modal(&mut self, ctx: &egui::Context, actions: &mut Vec<WorkerAction>) {
+        let Some(info) = self.available_update.clone() else {
+            self.update_modal_open = false;
+            return;
+        };
+
+        let mut close_clicked = false;
+        let mut install_clicked = false;
+
+        egui::Window::new("アップデート")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .max_width(380.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!("新しいバージョン {} が利用可能です", info.tag))
+                        .strong()
+                        .size(15.0)
+                        .color(theme::TEXT_PRIMARY),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!(
+                        "現在 v{} → 最新 v{}。GitHub Releases から Windows インストーラを取得し、SHA-256 を検証してから起動します。",
+                        env!("CARGO_PKG_VERSION"),
+                        info.version
+                    ))
+                    .small()
+                    .color(theme::TEXT_SECONDARY),
+                );
+
+                if self.update_downloading {
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new("インストーラをダウンロード・SHA-256検証中...")
+                            .small()
+                            .color(theme::ACCENT_PRIMARY),
+                    );
+                }
+
+                if let Some(err) = &self.update_error {
+                    ui.add_space(10.0);
+                    ui.label(RichText::new(err).small().color(theme::STATUS_ERR));
+                }
+
+                ui.add_space(14.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let install_btn = egui::Button::new(
+                        RichText::new(if self.update_downloading {
+                            "更新中..."
+                        } else {
+                            "今すぐ更新"
+                        })
+                        .strong()
+                        .color(theme::TEXT_ON_ACCENT),
+                    )
+                    .fill(theme::ACCENT_PRIMARY)
+                    .stroke(Stroke::NONE)
+                    .rounding(Rounding::same(theme::RADIUS_CONTROL));
+
+                    if ui
+                        .add_enabled(!self.update_downloading, install_btn)
+                        .clicked()
+                    {
+                        install_clicked = true;
+                    }
+
+                    if ui
+                        .add_enabled(!self.update_downloading, egui::Button::new("あとで"))
+                        .clicked()
+                    {
+                        close_clicked = true;
+                    }
+                });
+            });
+
+        if install_clicked {
+            self.update_downloading = true;
+            self.update_error = None;
+            actions.push(WorkerAction::InstallUpdate(info));
+        } else if close_clicked {
+            self.update_modal_open = false;
+        }
     }
 }
 

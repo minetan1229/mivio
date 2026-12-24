@@ -694,3 +694,38 @@ fn export_tracking_json_emits_worker_action_with_full_schema() {
         other => panic!("expected SaveTrackingJson, got {other:?}"),
     }
 }
+
+#[test]
+fn update_available_event_populates_ui_and_handles_failure() {
+    let mut h = Harness::new(None);
+    let _ = h.step(
+        10,
+        [1280.0, 760.0],
+        vec![],
+        vec![BgEvent::ConfigLoaded, BgEvent::FfmpegInitOk],
+    );
+    let _ = h.step(MIN_SPLASH_MS, [1280.0, 760.0], vec![], vec![]);
+    let info = mivio_core::update::UpdateReleaseInfo {
+        tag: "v1.2.1".to_string(),
+        version: "1.2.1".to_string(),
+        installer_url: "https://github.com/minetan1229/mivio/releases/download/v1.2.1/mivio-windows-x64-setup.exe".to_string(),
+        checksums_url: "https://github.com/minetan1229/mivio/releases/download/v1.2.1/SHA256SUMS.txt".to_string(),
+        release_url: "https://github.com/minetan1229/mivio/releases/tag/v1.2.1".to_string(),
+    };
+    let _ = h.step(
+        MIN_SPLASH_MS + TRANSITION_MS + 10,
+        [1280.0, 760.0],
+        vec![],
+        vec![BgEvent::UpdateAvailable(info.clone())],
+    );
+    assert_eq!(h.ui.available_update, Some(info));
+    h.ui.update_modal_open = true;
+    let _ = h.step(
+        MIN_SPLASH_MS + TRANSITION_MS + 20,
+        [1280.0, 760.0],
+        vec![],
+        vec![BgEvent::UpdateFailed("network timeout".to_string())],
+    );
+    assert!(!h.ui.update_downloading);
+    assert_eq!(h.ui.update_error.as_deref(), Some("network timeout"));
+}

@@ -56,7 +56,10 @@ impl AppState {
                     recoverable: false,
                 };
             }
-            BgEvent::FontsLoaded(_) => {}
+            BgEvent::FontsLoaded(_)
+            | BgEvent::UpdateAvailable(_)
+            | BgEvent::UpdateLaunched(_)
+            | BgEvent::UpdateFailed(_) => {}
             BgEvent::StatusNotice(msg) => {
                 self.status_notice = Some(msg);
             }
