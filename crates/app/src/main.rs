@@ -29,6 +29,7 @@ impl MivioApp {
         let clock = SystemClock::new();
         let now_ms = clock.now_ms();
         let worker = WorkerHandle::spawn(cc.egui_ctx.clone());
+        mivio_app::theme::apply_theme(&cc.egui_ctx);
         let ui = MivioUi::new(now_ms, cli_path, prefs);
         Self {
             ui,

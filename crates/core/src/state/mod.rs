@@ -12,7 +12,7 @@ use crate::index::FrameIndexTable;
 use crate::ports::{DecodeError, VideoMetadata};
 use crate::tracking::TrackingSession;
 
-pub const MIN_SPLASH_MS: u64 = 350;
+pub const MIN_SPLASH_MS: u64 = 2000;
 pub const TRANSITION_MS: u64 = 160;
 pub const REPEAT_INTERVAL_MS: u64 = 33;
 

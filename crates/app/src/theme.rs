@@ -1,6 +1,11 @@
+use std::sync::Arc;
+
 use egui::{
     Color32, FontFamily, FontId, Margin, Rounding, Shadow, Stroke, Style, TextStyle, Visuals,
 };
+
+const BRAND_FONT_NAME: &str = "mivio_brand_rubik";
+const BRAND_FONT_BYTES: &[u8] = include_bytes!("../../../assets/fonts/Rubik-Bold.ttf");
 
 pub const BG_CANVAS: Color32 = Color32::from_rgb(0x11, 0x12, 0x16);
 pub const BG_PANEL: Color32 = Color32::from_rgb(0x1A, 0x1C, 0x22);
@@ -155,20 +160,39 @@ pub fn apply_theme(ctx: &egui::Context) {
     );
 
     ctx.set_style(style);
+    ctx.set_fonts(build_font_definitions(None));
+}
+
+pub fn brand_font_id(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(Arc::from("brand")))
+}
+
+fn build_font_definitions(extra: Option<(String, Vec<u8>)>) -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        BRAND_FONT_NAME.to_string(),
+        egui::FontData::from_static(BRAND_FONT_BYTES),
+    );
+    fonts.families.insert(
+        FontFamily::Name(Arc::from("brand")),
+        vec![BRAND_FONT_NAME.to_string()],
+    );
+    if let Some((name, bytes)) = extra {
+        fonts
+            .font_data
+            .insert(name.clone(), egui::FontData::from_owned(bytes));
+        if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
+            list.push(name.clone());
+        }
+        if let Some(list) = fonts.families.get_mut(&FontFamily::Monospace) {
+            list.push(name);
+        }
+    }
+    fonts
 }
 
 pub fn install_font_bytes(ctx: &egui::Context, name: String, bytes: Vec<u8>) {
-    let mut fonts = egui::FontDefinitions::default();
-    fonts
-        .font_data
-        .insert(name.clone(), egui::FontData::from_owned(bytes));
-    if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
-        list.push(name.clone());
-    }
-    if let Some(list) = fonts.families.get_mut(&FontFamily::Monospace) {
-        list.push(name);
-    }
-    ctx.set_fonts(fonts);
+    ctx.set_fonts(build_font_definitions(Some((name, bytes))));
 }
 
 fn point_in_triangle(px: f32, py: f32, a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> bool {

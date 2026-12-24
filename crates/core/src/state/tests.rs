@@ -305,7 +305,7 @@ fn playback_60fps_anchor_sync_avoids_half_speed_drift() {
     );
     let _ = state.tick(MIN_SPLASH_MS);
     let _ = state.tick(MIN_SPLASH_MS + TRANSITION_MS);
-    let start_ms = 1000;
+    let start_ms = MIN_SPLASH_MS + TRANSITION_MS + 100;
     let _ = state.toggle_play(start_ms);
     for tick_i in 1..=63u64 {
         let now = start_ms + tick_i * 16;
