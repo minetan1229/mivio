@@ -30,6 +30,7 @@ Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
 LicenseFile={#StageDir}\LICENSE
+SetupIconFile=..\assets\mivio.ico
 UninstallDisplayIcon={app}\mivio.exe
 UninstallDisplayName=mivio
 
