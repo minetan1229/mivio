@@ -2,6 +2,12 @@
 
 All notable changes to `mivio` are documented in this file.
 
+## [1.2.5] - 2026-12-24
+
+### Added
+
+- **EN / Japanese UI Language Switcher**: Added persisted `UiLanguage` (`En` / `Ja`) preference in `PersistedPrefs` and a 1-click `EN` / `日本語` toggle button in the top bar that localizes all menus, buttons, tooltips, modals, Inspector sections, and 2D Tracking controls immediately.
+
 ## [1.2.4] - 2026-12-24
 
 ### Fixed
