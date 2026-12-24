@@ -669,14 +669,16 @@ impl MivioUi {
                     .inner_margin(Margin::symmetric(12.0, 4.0)),
             )
             .show(ctx, |ui| {
+                let screen_rect = ctx.screen_rect();
                 let bar_rect = ui.max_rect();
                 ui.painter().line_segment(
                     [
-                        egui::Pos2::new(bar_rect.left() - 12.0, bar_rect.bottom() + 4.0),
-                        egui::Pos2::new(bar_rect.right() + 12.0, bar_rect.bottom() + 4.0),
+                        egui::Pos2::new(screen_rect.left(), bar_rect.bottom() + 4.0),
+                        egui::Pos2::new(screen_rect.right(), bar_rect.bottom() + 4.0),
                     ],
                     Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
                 );
+                ui.spacing_mut().item_spacing.x = 6.0;
                 ui.horizontal_centered(|ui| {
                     titlebar::paint_titlebar_brand(ui);
                     ui.add_space(4.0);
@@ -691,18 +693,35 @@ impl MivioUi {
 
                     if let AppPhase::Ready { session, .. } = &self.state.phase {
                         ui.add_space(4.0);
-                        ui.scope(|ui| {
-                            ui.set_max_width(if compact { 160.0 } else { 260.0 });
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&session.metadata.file_name)
-                                        .strong()
-                                        .color(theme::TEXT_PRIMARY),
+                        let name_max_w = if compact { 150.0 } else { 220.0 };
+                        let font_id = egui::TextStyle::Body.resolve(ui.style());
+                        let name_w = ui
+                            .fonts(|f| {
+                                f.layout_no_wrap(
+                                    session.metadata.file_name.clone(),
+                                    font_id,
+                                    theme::TEXT_PRIMARY,
                                 )
-                                .truncate(),
-                            )
-                            .on_hover_text(&session.metadata.file_name);
-                        });
+                                .size()
+                                .x
+                            })
+                            .min(name_max_w)
+                            .max(40.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(name_w, ui.available_height()),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&session.metadata.file_name)
+                                            .strong()
+                                            .color(theme::TEXT_PRIMARY),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&session.metadata.file_name);
+                            },
+                        );
                         let res = format!("{}x{}", session.metadata.width, session.metadata.height);
                         render_meta_pill(ui, &res, theme::TEXT_SECONDARY);
                         if !compact {
@@ -945,8 +964,9 @@ fn toggle_button(label: &str, active: bool) -> egui::Button<'_> {
 fn render_meta_pill(ui: &mut egui::Ui, text: &str, color: Color32) {
     Frame::none()
         .fill(theme::BG_CONTROL)
-        .rounding(Rounding::same(theme::RADIUS_CONTROL))
-        .inner_margin(Margin::symmetric(8.0, 2.0))
+        .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+        .rounding(Rounding::same(theme::RADIUS_PILL))
+        .inner_margin(Margin::symmetric(8.0, 3.0))
         .show(ui, |ui| {
             ui.label(RichText::new(text).small().color(color));
         });

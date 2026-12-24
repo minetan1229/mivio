@@ -271,9 +271,9 @@ impl MivioUi {
         }
 
         let font = FontId::monospace(13.0);
-        let pad_x = 10.0;
-        let pad_y = 6.0;
-        let line_gap = 2.0;
+        let pad_x = 12.0;
+        let pad_y = 8.0;
+        let line_gap = 3.0;
 
         let galleys: Vec<_> = lines
             .into_iter()
@@ -297,6 +297,11 @@ impl MivioUi {
         let rounding = Rounding::same(theme::RADIUS_HUD);
         painter.add(theme::hud_shadow().as_shape(hud_rect, rounding));
         painter.rect_filled(hud_rect, rounding, theme::HUD_BACKING);
+        painter.rect_stroke(
+            hud_rect,
+            rounding,
+            Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
+        );
 
         let mut y = hud_rect.top() + pad_y;
         for (galley, color) in galleys {
