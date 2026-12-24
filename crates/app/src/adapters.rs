@@ -275,3 +275,69 @@ pub fn release_instance_mutex() {
     #[cfg(target_os = "windows")]
     win_instance_lock::release();
 }
+
+#[cfg(target_os = "windows")]
+mod win_system_memory {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+
+    extern "system" {
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+    }
+
+    pub fn total_ram_bytes() -> Option<u64> {
+        let mut status = MemoryStatusEx {
+            dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            dw_memory_load: 0,
+            ull_total_phys: 0,
+            ull_avail_phys: 0,
+            ull_total_page_file: 0,
+            ull_avail_page_file: 0,
+            ull_total_virtual: 0,
+            ull_avail_virtual: 0,
+            ull_avail_extended_virtual: 0,
+        };
+        let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+        if ok != 0 && status.ull_total_phys > 0 {
+            Some(status.ull_total_phys)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn detect_total_system_ram_bytes() -> Option<u64> {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+    for line in meminfo.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            let kib: u64 = rest.split_whitespace().next()?.parse().ok()?;
+            return kib.checked_mul(1024);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn detect_total_system_ram_bytes() -> Option<u64> {
+    win_system_memory::total_ram_bytes()
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+fn detect_total_system_ram_bytes() -> Option<u64> {
+    None
+}
+
+pub fn detect_auto_cache_budget_bytes() -> usize {
+    mivio_core::cache::compute_auto_cache_budget(detect_total_system_ram_bytes())
+}

@@ -4,6 +4,19 @@ use std::sync::Arc;
 use crate::index::PictureType;
 
 pub const DEFAULT_CACHE_BUDGET_BYTES: usize = 512 * 1024 * 1024;
+pub const MIN_AUTO_CACHE_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+pub const MAX_AUTO_CACHE_BUDGET_BYTES: usize = 1024 * 1024 * 1024;
+const AUTO_CACHE_STEP_BYTES: usize = 64 * 1024 * 1024;
+
+pub fn compute_auto_cache_budget(total_ram_bytes: Option<u64>) -> usize {
+    let Some(total) = total_ram_bytes.filter(|&b| b > 0) else {
+        return DEFAULT_CACHE_BUDGET_BYTES;
+    };
+    let tenth = (total / 10).min(usize::MAX as u64) as usize;
+    let clamped = tenth.clamp(MIN_AUTO_CACHE_BUDGET_BYTES, MAX_AUTO_CACHE_BUDGET_BYTES);
+    let rounded = (clamped / AUTO_CACHE_STEP_BYTES) * AUTO_CACHE_STEP_BYTES;
+    rounded.max(MIN_AUTO_CACHE_BUDGET_BYTES)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodedFrame {
@@ -34,6 +47,7 @@ struct CacheNode {
     frame: Arc<DecodedFrame>,
     prev: Option<usize>,
     next: Option<usize>,
+    access_tick: u64,
 }
 
 #[derive(Debug)]
@@ -44,6 +58,7 @@ pub struct FrameCache {
     head: Option<usize>,
     tail: Option<usize>,
     revision: u64,
+    tick: u64,
 }
 
 impl FrameCache {
@@ -55,6 +70,7 @@ impl FrameCache {
             head: None,
             tail: None,
             revision: 0,
+            tick: 0,
         }
     }
 
@@ -94,11 +110,28 @@ impl FrameCache {
 
     pub fn get(&mut self, frame_index: usize) -> Option<Arc<DecodedFrame>> {
         let frame = self.entries.get(&frame_index)?.frame.clone();
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        if let Some(node) = self.entries.get_mut(&frame_index) {
+            node.access_tick = tick;
+        }
         self.move_to_tail(frame_index);
         Some(frame)
     }
 
     pub fn insert(&mut self, frame: Arc<DecodedFrame>) -> bool {
+        self.insert_with_policy(frame, None)
+    }
+
+    pub fn insert_near(&mut self, frame: Arc<DecodedFrame>, anchor_frame: usize) -> bool {
+        self.insert_with_policy(frame, Some(anchor_frame))
+    }
+
+    fn insert_with_policy(
+        &mut self,
+        frame: Arc<DecodedFrame>,
+        anchor_frame: Option<usize>,
+    ) -> bool {
         let frame_bytes = frame.byte_len();
         if frame_bytes > self.budget_bytes {
             return false;
@@ -109,12 +142,18 @@ impl FrameCache {
         }
 
         while self.used_bytes.saturating_add(frame_bytes) > self.budget_bytes {
-            let Some(oldest) = self.head else {
+            let victim = match anchor_frame {
+                Some(anchor) => self.find_farthest_victim(anchor),
+                None => self.head,
+            };
+            let Some(victim_key) = victim else {
                 break;
             };
-            self.remove_entry(oldest);
+            self.remove_entry(victim_key);
         }
 
+        self.tick = self.tick.wrapping_add(1);
+        let access_tick = self.tick;
         let prev_tail = self.tail;
         if let Some(t) = prev_tail {
             if let Some(node) = self.entries.get_mut(&t) {
@@ -131,10 +170,28 @@ impl FrameCache {
                 frame,
                 prev: prev_tail,
                 next: None,
+                access_tick,
             },
         );
         self.revision = self.revision.wrapping_add(1);
         true
+    }
+
+    fn find_farthest_victim(&self, anchor_frame: usize) -> Option<usize> {
+        let mut best: Option<(usize, usize, u64)> = None;
+        for (&idx, node) in &self.entries {
+            let dist = idx.abs_diff(anchor_frame);
+            let replace = match best {
+                None => true,
+                Some((_, best_dist, best_tick)) => {
+                    dist > best_dist || (dist == best_dist && node.access_tick < best_tick)
+                }
+            };
+            if replace {
+                best = Some((idx, dist, node.access_tick));
+            }
+        }
+        best.map(|(idx, _, _)| idx)
     }
 
     pub fn clear(&mut self) {
@@ -269,5 +326,32 @@ mod tests {
             rgba: vec![10, 20, 30, 0],
         };
         assert_eq!(frame.opaque_rgba(), vec![10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn auto_cache_budget_scales_with_system_ram_and_clamps() {
+        let mib = 1024 * 1024;
+        let gib = 1024u64 * 1024 * 1024;
+        assert_eq!(compute_auto_cache_budget(None), 512 * mib);
+        assert_eq!(compute_auto_cache_budget(Some(0)), 512 * mib);
+        assert_eq!(compute_auto_cache_budget(Some(2 * gib)), 256 * mib);
+        assert_eq!(compute_auto_cache_budget(Some(8 * gib)), 768 * mib);
+        assert_eq!(compute_auto_cache_budget(Some(16 * gib)), 1024 * mib);
+        assert_eq!(compute_auto_cache_budget(Some(64 * gib)), 1024 * mib);
+    }
+
+    #[test]
+    fn insert_near_evicts_farthest_frame_from_playhead_first() {
+        let mut cache = FrameCache::new(120);
+        assert!(cache.insert_near(fake_frame(100, 40), 100));
+        assert!(cache.insert_near(fake_frame(99, 40), 100));
+        assert!(cache.insert_near(fake_frame(10, 40), 100));
+        assert!(cache.get(10).is_some());
+
+        assert!(cache.insert_near(fake_frame(101, 40), 100));
+        assert!(!cache.contains(10));
+        assert!(cache.contains(99));
+        assert!(cache.contains(100));
+        assert!(cache.contains(101));
     }
 }

@@ -228,7 +228,7 @@ impl AppState {
                         if frame.index == target_index {
                             chosen = Some(frame.clone());
                         }
-                        session.cache.insert(frame);
+                        session.cache.insert_near(frame, target_index);
                     }
                     if let Some(frame) = chosen {
                         session.displayed_frame = frame.index;

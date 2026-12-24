@@ -127,7 +127,21 @@ pub struct MivioUi {
 
 impl MivioUi {
     pub fn new(started_ms: u64, cli_path: Option<PathBuf>, prefs: PersistedPrefs) -> Self {
-        let mut state = AppState::new(started_ms, cli_path);
+        Self::new_with_cache_budget(
+            started_ms,
+            cli_path,
+            prefs,
+            mivio_core::cache::DEFAULT_CACHE_BUDGET_BYTES,
+        )
+    }
+
+    pub fn new_with_cache_budget(
+        started_ms: u64,
+        cli_path: Option<PathBuf>,
+        prefs: PersistedPrefs,
+        cache_budget_bytes: usize,
+    ) -> Self {
+        let mut state = AppState::with_cache_budget(started_ms, cli_path, cache_budget_bytes);
         state.hud_visible = prefs.hud_visible;
         Self {
             state,

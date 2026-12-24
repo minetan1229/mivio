@@ -30,7 +30,8 @@ impl MivioApp {
         let now_ms = clock.now_ms();
         let worker = WorkerHandle::spawn(cc.egui_ctx.clone());
         mivio_app::theme::apply_theme(&cc.egui_ctx);
-        let ui = MivioUi::new(now_ms, cli_path, prefs);
+        let cache_budget = mivio_app::adapters::detect_auto_cache_budget_bytes();
+        let ui = MivioUi::new_with_cache_budget(now_ms, cli_path, prefs, cache_budget);
         Self {
             ui,
             worker,
