@@ -2,6 +2,13 @@
 
 All notable changes to `mivio` are documented in this file.
 
+## [1.2.3] - 2026-12-24
+
+### Fixed
+
+- **Native Windows 11 Rounded Corners**: Applied `DwmSetWindowAttribute` (`DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND` and `DWMWA_BORDER_COLOR`) to the frameless window so it keeps crisp rounded corners and a subtle border on Windows 11.
+- **Titlebar & Boot Lockup Alignment**: Fixed the right-edge clipping of window controls in the boot titlebar (`right_to_left` layout with remaining drag width), tightened window control spacing, raised `TOP_BAR_HEIGHT` to `38.0` for clean vertical centering, and aligned the boot `ivio` lettering baseline directly to the bottom of the cat-`m` emblem using glyph `mesh_bounds`.
+
 ## [1.2.2] - 2026-12-24
 
 ### Fixed
