@@ -2,6 +2,16 @@
 
 All notable changes to `mivio` are documented in this file.
 
+## [1.2.1] - 2026-12-24
+
+### Fixed
+
+- **Block Uninstall While Running & Clean App Data**: Added a Win32 named mutex (`mivio_app_mutex`) in `crates/app` paired with `AppMutex=mivio_app_mutex` and `CloseApplications=no` in `tools/mivio.iss` so uninstalling or overwriting is blocked while `mivio.exe` is running (while releasing the mutex cleanly right before launching an in-app update installer). Added `[UninstallDelete]` for `{userappdata}\mivio` and `{localappdata}\mivio`, and automatic startup cleanup of stale `%TEMP%\mivio-update-*-setup.exe` installers.
+
+### Changed
+
+- **Automatic Frame Cache Management**: Replaced the fixed 512 MiB frame cache budget with automatic system RAM detection (10% of physical RAM, clamped to 256–1024 MiB in 64 MiB steps) and switched decoded-frame insertion to playhead-aware eviction (`FrameCache::insert_near`) so frames farthest from the current playhead are evicted first.
+
 ## [1.2.0] - 2026-12-24
 
 ### Added
