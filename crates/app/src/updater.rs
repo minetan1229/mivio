@@ -137,10 +137,27 @@ pub fn download_verify_and_launch(info: &UpdateReleaseInfo) -> Result<PathBuf, S
 
     #[cfg(target_os = "windows")]
     {
+        crate::adapters::release_instance_mutex();
         std::process::Command::new(&out_path)
             .spawn()
             .map_err(|e| format!("Failed to launch installer: {e}"))?;
     }
 
     Ok(out_path)
+}
+
+pub fn cleanup_stale_installers() {
+    let dir = std::env::temp_dir();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str.starts_with("mivio-update-") && name_str.ends_with("-setup.exe") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }

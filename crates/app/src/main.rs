@@ -59,6 +59,7 @@ impl eframe::App for MivioApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.ui.state.cancel_token.store(true, Ordering::Release);
+        mivio_app::adapters::release_instance_mutex();
     }
 }
 
@@ -78,6 +79,7 @@ fn main() -> eframe::Result<()> {
             return Ok(());
         }
     }
+    mivio_app::adapters::acquire_instance_mutex();
     let cli_path = first_arg.map(PathBuf::from);
     let (icon_w, icon_h, icon_rgba) = mivio_app::theme::app_icon_rgba();
     let options = eframe::NativeOptions {

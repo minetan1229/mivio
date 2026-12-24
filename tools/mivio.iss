@@ -33,6 +33,8 @@ LicenseFile={#StageDir}\LICENSE
 SetupIconFile=..\assets\mivio.ico
 UninstallDisplayIcon={app}\mivio.exe
 UninstallDisplayName=mivio
+AppMutex=mivio_app_mutex
+CloseApplications=no
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -47,6 +49,10 @@ Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs c
 [Icons]
 Name: "{autoprograms}\mivio"; Filename: "{app}\mivio.exe"
 Name: "{autodesktop}\mivio"; Filename: "{app}\mivio.exe"; Tasks: desktopicon
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{userappdata}\mivio"
+Type: filesandordirs; Name: "{localappdata}\mivio"
 
 [Run]
 Filename: "{app}\mivio.exe"; Description: "{cm:LaunchProgram,mivio}"; Flags: nowait postinstall skipifsilent

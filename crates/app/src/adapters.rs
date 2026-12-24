@@ -220,3 +220,58 @@ pub fn load_system_cjk_font() -> Option<(String, Vec<u8>)> {
     }
     None
 }
+
+#[cfg(target_os = "windows")]
+mod win_instance_lock {
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+
+    static INSTANCE_MUTEX: AtomicIsize = AtomicIsize::new(0);
+
+    extern "system" {
+        fn CreateMutexW(
+            lp_mutex_attributes: *const c_void,
+            b_initial_owner: i32,
+            lp_name: *const u16,
+        ) -> isize;
+        fn CloseHandle(h_object: isize) -> i32;
+    }
+
+    pub fn acquire() {
+        if INSTANCE_MUTEX.load(Ordering::Acquire) != 0 {
+            return;
+        }
+        let name: Vec<u16> = "mivio_app_mutex"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        if handle != 0 {
+            let prev = INSTANCE_MUTEX.swap(handle, Ordering::AcqRel);
+            if prev != 0 {
+                unsafe {
+                    CloseHandle(prev);
+                }
+            }
+        }
+    }
+
+    pub fn release() {
+        let handle = INSTANCE_MUTEX.swap(0, Ordering::AcqRel);
+        if handle != 0 {
+            unsafe {
+                CloseHandle(handle);
+            }
+        }
+    }
+}
+
+pub fn acquire_instance_mutex() {
+    #[cfg(target_os = "windows")]
+    win_instance_lock::acquire();
+}
+
+pub fn release_instance_mutex() {
+    #[cfg(target_os = "windows")]
+    win_instance_lock::release();
+}

@@ -151,6 +151,7 @@ fn worker_loop(
                 let _ = thread::Builder::new()
                     .name("mivio-update-check".to_string())
                     .spawn(move || {
+                        crate::updater::cleanup_stale_installers();
                         if let Some(info) =
                             crate::updater::check_latest_release(env!("CARGO_PKG_VERSION"))
                         {
