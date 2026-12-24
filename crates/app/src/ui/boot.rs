@@ -157,7 +157,10 @@ impl MivioUi {
                 ..
             } => {
                 if cli_ready.is_some() {
-                    return (Some(anim_u.max(0.1)), "Ready".to_string());
+                    return (
+                        Some(anim_u.max(0.1)),
+                        self.tr("Ready", "準備完了").to_string(),
+                    );
                 }
                 if let Some(phase) = cli_load_phase {
                     let pct = cli_progress.map(|frac| 0.5 + frac * 0.5);
@@ -170,18 +173,18 @@ impl MivioUi {
                 }
                 let status = if *config_loaded && *ffmpeg_ready {
                     if anim_u < 0.45 {
-                        "Initializing FFmpeg..."
+                        self.tr("Initializing FFmpeg...", "FFmpeg を初期化中...")
                     } else if anim_u < 0.82 {
-                        "Preparing workspace..."
+                        self.tr("Preparing workspace...", "ワークスペースを準備中...")
                     } else {
-                        "Ready"
+                        self.tr("Ready", "準備完了")
                     }
                 } else {
-                    "Initializing FFmpeg..."
+                    self.tr("Initializing FFmpeg...", "FFmpeg を初期化中...")
                 };
                 (Some(anim_u.clamp(0.06, 1.0)), status.to_string())
             }
-            AppPhase::Transitioning { .. } => (Some(1.0), "Ready".to_string()),
+            AppPhase::Transitioning { .. } => (Some(1.0), self.tr("Ready", "準備完了").to_string()),
             _ => (Some(1.0), String::new()),
         }
     }
@@ -193,8 +196,11 @@ impl MivioUi {
                 AppPhase::Idle => {
                     ui.centered_and_justified(|ui| {
                         ui.label(
-                            RichText::new("Drop a video file or press Ctrl+O")
-                                .color(theme::TEXT_SECONDARY),
+                            RichText::new(self.tr(
+                                "Drop a video file or press Ctrl+O",
+                                "動画ファイルをドロップするか Ctrl+O で開く",
+                            ))
+                            .color(theme::TEXT_SECONDARY),
                         );
                     });
                 }
@@ -226,10 +232,13 @@ impl MivioUi {
                     ui.set_max_width(420.0);
                     ui.vertical_centered(|ui| {
                         ui.label(
-                            RichText::new("Drop a video file to play")
-                                .size(18.0)
-                                .strong()
-                                .color(theme::TEXT_PRIMARY),
+                            RichText::new(self.tr(
+                                "Drop a video file to play",
+                                "動画ファイルをドロップして再生",
+                            ))
+                            .size(18.0)
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
                         );
                         ui.add_space(6.0);
                         ui.label(
@@ -239,7 +248,7 @@ impl MivioUi {
                         );
                         ui.add_space(16.0);
                         let btn = egui::Button::new(
-                            RichText::new("Open Video (Ctrl+O)")
+                            RichText::new(self.tr("Open Video (Ctrl+O)", "動画を開く (Ctrl+O)"))
                                 .strong()
                                 .color(theme::TEXT_ON_ACCENT),
                         )
@@ -253,7 +262,7 @@ impl MivioUi {
                         if !self.prefs.recent_files.is_empty() {
                             ui.add_space(20.0);
                             ui.label(
-                                RichText::new("Recent Files")
+                                RichText::new(self.tr("Recent Files", "最近開いたファイル"))
                                     .small()
                                     .color(theme::TEXT_MUTED),
                             );
@@ -334,7 +343,10 @@ impl MivioUi {
                         };
                         ui.label(RichText::new(detail).small().color(theme::TEXT_SECONDARY));
                         ui.add_space(14.0);
-                        if ui.button("Cancel (Esc)").clicked() {
+                        if ui
+                            .button(self.tr("Cancel (Esc)", "キャンセル (Esc)"))
+                            .clicked()
+                        {
                             cancel_clicked = true;
                         }
                     });
@@ -363,9 +375,15 @@ impl MivioUi {
         };
 
         let heading = match kind {
-            ErrorKind::FfmpegInit => "FFmpeg initialization failed",
-            ErrorKind::LoadFailed => "Unable to open video",
-            ErrorKind::DecodeFailed => "Unable to decode frame",
+            ErrorKind::FfmpegInit => self.tr(
+                "FFmpeg initialization failed",
+                "FFmpeg の初期化に失敗しました",
+            ),
+            ErrorKind::LoadFailed => self.tr("Unable to open video", "動画を開けませんでした"),
+            ErrorKind::DecodeFailed => self.tr(
+                "Unable to decode frame",
+                "フレームをデコードできませんでした",
+            ),
         };
 
         let mut open_clicked = false;
@@ -391,10 +409,18 @@ impl MivioUi {
                         if recoverable {
                             ui.add_space(14.0);
                             ui.horizontal(|ui| {
-                                if ui.button("Open Another (Ctrl+O)").clicked() {
+                                if ui
+                                    .button(
+                                        self.tr("Open Another (Ctrl+O)", "別の動画を開く (Ctrl+O)"),
+                                    )
+                                    .clicked()
+                                {
                                     open_clicked = true;
                                 }
-                                if ui.button("Dismiss (Esc)").clicked() {
+                                if ui
+                                    .button(self.tr("Dismiss (Esc)", "閉じる (Esc)"))
+                                    .clicked()
+                                {
                                     dismiss_clicked = true;
                                 }
                             });

@@ -59,7 +59,7 @@ pub(super) fn handle_window_resize_and_border(ctx: &egui::Context) {
     }
 }
 
-pub(super) fn render_boot_titlebar(ctx: &egui::Context) {
+pub(super) fn render_boot_titlebar(ctx: &egui::Context, is_ja: bool) {
     let is_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
     if is_fullscreen {
         return;
@@ -76,7 +76,7 @@ pub(super) fn render_boot_titlebar(ctx: &egui::Context) {
             ui.horizontal_centered(|ui| {
                 paint_titlebar_brand(ui);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    render_window_controls(ui, ctx);
+                    render_window_controls(ui, ctx, is_ja);
                     let rem = ui.available_size();
                     if rem.x > 8.0 {
                         let (_, resp) = ui.allocate_exact_size(
@@ -110,28 +110,38 @@ pub(super) fn handle_drag_response(ctx: &egui::Context, response: &egui::Respons
     }
 }
 
-pub(super) fn render_window_controls(ui: &mut egui::Ui, ctx: &egui::Context) {
+pub(super) fn render_window_controls(ui: &mut egui::Ui, ctx: &egui::Context, is_ja: bool) {
     let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
 
         if window_control_button(ui, WindowButtonKind::Close, false)
-            .on_hover_text("Close")
+            .on_hover_text(if is_ja { "閉じる" } else { "Close" })
             .clicked()
         {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
 
         if window_control_button(ui, WindowButtonKind::Maximize, is_maximized)
-            .on_hover_text(if is_maximized { "Restore" } else { "Maximize" })
+            .on_hover_text(if is_maximized {
+                if is_ja {
+                    "元に戻す"
+                } else {
+                    "Restore"
+                }
+            } else if is_ja {
+                "最大化"
+            } else {
+                "Maximize"
+            })
             .clicked()
         {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
         }
 
         if window_control_button(ui, WindowButtonKind::Minimize, false)
-            .on_hover_text("Minimize")
+            .on_hover_text(if is_ja { "最小化" } else { "Minimize" })
             .clicked()
         {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));

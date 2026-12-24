@@ -72,12 +72,17 @@ impl MivioUi {
             .collect();
         let displayed_frame = session.displayed_frame;
 
+        let is_ja = self.prefs.language.is_ja();
         ui.add_space(14.0);
         ui.label(
-            RichText::new("2D Tracking (60fps)")
-                .small()
-                .strong()
-                .color(theme::TEXT_MUTED),
+            RichText::new(if is_ja {
+                "2D トラッキング (60fps)"
+            } else {
+                "2D Tracking (60fps)"
+            })
+            .small()
+            .strong()
+            .color(theme::TEXT_MUTED),
         );
         ui.add_space(4.0);
 
@@ -127,13 +132,14 @@ impl MivioUi {
 
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            for (mode, label) in [
-                (ToolMode::Inspect, "Inspect"),
-                (ToolMode::Calibrate, "Calibrate"),
-                (ToolMode::FloorLine, "Floor"),
-                (ToolMode::TrackCenter, "Center"),
-                (ToolMode::TrackNoseTail, "Nose/Tail"),
+            for (mode, en, ja) in [
+                (ToolMode::Inspect, "Inspect", "閲覧"),
+                (ToolMode::Calibrate, "Calibrate", "縮尺校正"),
+                (ToolMode::FloorLine, "Floor", "床基準線"),
+                (ToolMode::TrackCenter, "Center", "中心追跡"),
+                (ToolMode::TrackNoseTail, "Nose/Tail", "機首/尾部"),
             ] {
+                let label = if is_ja { ja } else { en };
                 if ui
                     .add(toggle_button(label, self.tool_mode == mode))
                     .clicked()
@@ -147,7 +153,7 @@ impl MivioUi {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Ref (m):")
+                RichText::new(if is_ja { "基準長 (m):" } else { "Ref (m):" })
                     .small()
                     .color(theme::TEXT_SECONDARY),
             );
@@ -162,14 +168,32 @@ impl MivioUi {
                     }
                 }
             }
-            if ui.small_button("Clear Cal").clicked() {
+            if ui
+                .small_button(if is_ja {
+                    "校正クリア"
+                } else {
+                    "Clear Cal"
+                })
+                .clicked()
+            {
                 do_clear_cal = true;
             }
         });
 
         let scale_text = match scale {
-            Some(s) => format!("Scale: {s:.2} px/m"),
-            None => "Scale: click 2 points in Calibrate mode".to_string(),
+            Some(s) => {
+                if is_ja {
+                    format!("縮尺: {s:.2} px/m")
+                } else {
+                    format!("Scale: {s:.2} px/m")
+                }
+            }
+            None => if is_ja {
+                "縮尺: 縮尺校正モードで2点クリック"
+            } else {
+                "Scale: click 2 points in Calibrate mode"
+            }
+            .to_string(),
         };
         ui.label(
             RichText::new(scale_text)
@@ -181,20 +205,44 @@ impl MivioUi {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let mut horiz = floor_horizontal;
-            if ui.checkbox(&mut horiz, "Horiz floor").changed() {
+            if ui
+                .checkbox(&mut horiz, if is_ja { "水平床線" } else { "Horiz floor" })
+                .changed()
+            {
                 toggle_floor_horiz = Some(horiz);
             }
-            if ui.small_button("Clear Floor").clicked() {
+            if ui
+                .small_button(if is_ja {
+                    "床線クリア"
+                } else {
+                    "Clear Floor"
+                })
+                .clicked()
+            {
                 do_clear_floor = true;
             }
         });
 
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.auto_snap_assist, "ROI snap assist");
+            ui.checkbox(
+                &mut self.auto_snap_assist,
+                if is_ja {
+                    "自動スナップ補助"
+                } else {
+                    "ROI snap assist"
+                },
+            );
             if current_has_candidate
                 && ui
-                    .button(RichText::new("Confirm Snap").color(theme::TEXT_ON_ACCENT))
+                    .button(
+                        RichText::new(if is_ja {
+                            "候補を確定"
+                        } else {
+                            "Confirm Snap"
+                        })
+                        .color(theme::TEXT_ON_ACCENT),
+                    )
                     .clicked()
             {
                 do_confirm_snap = true;
@@ -202,9 +250,13 @@ impl MivioUi {
         });
 
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Dir:").small().color(theme::TEXT_SECONDARY));
+            ui.label(
+                RichText::new(if is_ja { "進行方向:" } else { "Dir:" })
+                    .small()
+                    .color(theme::TEXT_SECONDARY),
+            );
             for (dir, label) in [
-                (FlightDirection::Auto, "Auto"),
+                (FlightDirection::Auto, if is_ja { "自動" } else { "Auto" }),
                 (FlightDirection::LeftToRight, "L->R"),
                 (FlightDirection::RightToLeft, "R->L"),
             ] {
@@ -217,14 +269,19 @@ impl MivioUi {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!(
-                    "Points: {} confirmed (target 4-6)",
-                    confirmed.len()
-                ))
+                RichText::new(if is_ja {
+                    format!("計測点: {} 点確定 (推奨 4〜6 点)", confirmed.len())
+                } else {
+                    format!("Points: {} confirmed (target 4-6)", confirmed.len())
+                })
                 .small()
                 .color(theme::TEXT_SECONDARY),
             );
-            if !sample_rows.is_empty() && ui.small_button("Clear").clicked() {
+            if !sample_rows.is_empty()
+                && ui
+                    .small_button(if is_ja { "全消去" } else { "Clear" })
+                    .clicked()
+            {
                 do_clear_points = true;
             }
         });
@@ -259,13 +316,17 @@ impl MivioUi {
         }
 
         ui.add_space(6.0);
-        render_kinematics_readout(ui, kin_res.as_ref());
+        render_kinematics_readout(ui, kin_res.as_ref(), is_ja);
 
         ui.add_space(8.0);
         let export_btn = egui::Button::new(
-            RichText::new("Export Tracking JSON")
-                .strong()
-                .color(theme::TEXT_ON_ACCENT),
+            RichText::new(if is_ja {
+                "トラッキング JSON 保存"
+            } else {
+                "Export Tracking JSON"
+            })
+            .strong()
+            .color(theme::TEXT_ON_ACCENT),
         )
         .fill(theme::ACCENT_PRIMARY)
         .stroke(Stroke::NONE)
@@ -324,6 +385,7 @@ impl MivioUi {
 fn render_kinematics_readout(
     ui: &mut egui::Ui,
     kin_res: Option<&Result<KinematicsResult, mivio_core::kinematics::KinematicsError>>,
+    is_ja: bool,
 ) {
     match kin_res {
         Some(Ok(k)) => {
@@ -366,16 +428,24 @@ fn render_kinematics_readout(
             );
             if k.low_dof_warning {
                 ui.label(
-                    RichText::new("Note: N=4 has 1 DoF for quadratic y; 5-6 frames recommended")
-                        .small()
-                        .color(theme::STATUS_WARN),
+                    RichText::new(if is_ja {
+                        "注意: 4点では自由度が低いため 5〜6 点の確定を推奨"
+                    } else {
+                        "Note: N=4 has 1 DoF for quadratic y; 5-6 frames recommended"
+                    })
+                    .small()
+                    .color(theme::STATUS_WARN),
                 );
             }
             if k.pitch_warning {
                 ui.label(
-                    RichText::new("Warn: |alpha0| > 45 deg (check nose/tail order)")
-                        .small()
-                        .color(theme::STATUS_WARN),
+                    RichText::new(if is_ja {
+                        "警告: |alpha0| > 45° (機首/尾部の順を確認)"
+                    } else {
+                        "Warn: |alpha0| > 45 deg (check nose/tail order)"
+                    })
+                    .small()
+                    .color(theme::STATUS_WARN),
                 );
             }
         }
@@ -388,9 +458,13 @@ fn render_kinematics_readout(
         }
         None => {
             ui.label(
-                RichText::new("Calibrate 2 points & confirm 4-6 frames")
-                    .small()
-                    .color(theme::TEXT_MUTED),
+                RichText::new(if is_ja {
+                    "2点校正と 4〜6 フレームの確定が必要です"
+                } else {
+                    "Calibrate 2 points & confirm 4-6 frames"
+                })
+                .small()
+                .color(theme::TEXT_MUTED),
             );
         }
     }

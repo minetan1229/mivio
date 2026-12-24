@@ -11,12 +11,40 @@ pub const MAX_RECENT_FILES: usize = 8;
 const CLIPBOARD_MAX_RETRIES: usize = 5;
 const CLIPBOARD_RETRY_DELAY_MS: u64 = 10;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum UiLanguage {
+    #[default]
+    En,
+    Ja,
+}
+
+impl UiLanguage {
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::En => Self::Ja,
+            Self::Ja => Self::En,
+        }
+    }
+
+    pub const fn button_label(self) -> &'static str {
+        match self {
+            Self::En => "EN",
+            Self::Ja => "日本語",
+        }
+    }
+
+    pub const fn is_ja(self) -> bool {
+        matches!(self, Self::Ja)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PersistedPrefs {
     pub last_folder: Option<PathBuf>,
     pub recent_files: Vec<PathBuf>,
     pub hud_visible: bool,
+    pub language: UiLanguage,
 }
 
 impl Default for PersistedPrefs {
@@ -25,6 +53,7 @@ impl Default for PersistedPrefs {
             last_folder: None,
             recent_files: Vec::new(),
             hud_visible: true,
+            language: UiLanguage::En,
         }
     }
 }

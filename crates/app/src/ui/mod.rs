@@ -47,8 +47,18 @@ pub enum ZoomMode {
 
 impl ZoomMode {
     pub fn label(self) -> String {
+        self.label_localized(false)
+    }
+
+    pub fn label_localized(self, ja: bool) -> String {
         match self {
-            Self::Fit => "Fit".to_string(),
+            Self::Fit => {
+                if ja {
+                    "全体".to_string()
+                } else {
+                    "Fit".to_string()
+                }
+            }
             Self::Scale(s) => format!("{}%", (s * 100.0).round() as i32),
         }
     }
@@ -126,6 +136,14 @@ pub struct MivioUi {
 }
 
 impl MivioUi {
+    pub(super) fn tr<'a>(&self, en: &'a str, ja: &'a str) -> &'a str {
+        if self.prefs.language.is_ja() {
+            ja
+        } else {
+            en
+        }
+    }
+
     pub fn new(started_ms: u64, cli_path: Option<PathBuf>, prefs: PersistedPrefs) -> Self {
         Self::new_with_cache_budget(
             started_ms,
@@ -260,11 +278,11 @@ impl MivioUi {
         let transition_alpha = self.state.transition_alpha(now_ms);
         match &self.state.phase {
             AppPhase::Booting { .. } => {
-                titlebar::render_boot_titlebar(ctx);
+                titlebar::render_boot_titlebar(ctx, self.prefs.language.is_ja());
                 self.render_boot_screen(ctx, 1.0, now_ms);
             }
             AppPhase::Transitioning { next, .. } => {
-                titlebar::render_boot_titlebar(ctx);
+                titlebar::render_boot_titlebar(ctx, self.prefs.language.is_ja());
                 self.render_phase_preview(ctx, next);
                 if let Some(alpha) = transition_alpha {
                     self.render_boot_overlay(ctx, alpha, now_ms);
@@ -684,7 +702,7 @@ impl MivioUi {
                     ui.add_space(4.0);
 
                     if ui
-                        .add(ghost_button("Open"))
+                        .add(ghost_button(self.tr("Open", "開く")))
                         .on_hover_text("Ctrl+O")
                         .clicked()
                     {
@@ -772,15 +790,28 @@ impl MivioUi {
                         }
                     }
 
+                    let is_ja = self.prefs.language.is_ja();
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if !is_fullscreen {
-                            titlebar::render_window_controls(ui, ctx);
+                            titlebar::render_window_controls(ui, ctx, is_ja);
                             ui.add_space(6.0);
+                        }
+
+                        if ui
+                            .add(ghost_button(self.prefs.language.button_label()))
+                            .on_hover_text(
+                                self.tr("Switch language (EN / 日本語)", "言語切替 (EN / 日本語)"),
+                            )
+                            .clicked()
+                        {
+                            self.prefs.language = self.prefs.language.toggle();
                         }
 
                         if let Some(info) = &self.available_update {
                             let label = if self.update_downloading {
-                                "Updating...".to_string()
+                                self.tr("Updating...", "更新中...").to_string()
+                            } else if is_ja {
+                                format!("更新 v{}", info.version)
                             } else {
                                 format!("Update v{}", info.version)
                             };
@@ -795,7 +826,10 @@ impl MivioUi {
                             .rounding(Rounding::same(theme::RADIUS_PILL));
                             if ui
                                 .add(pill)
-                                .on_hover_text("新しいバージョンを確認・更新")
+                                .on_hover_text(self.tr(
+                                    "Review and install new version",
+                                    "新しいバージョンを確認・更新",
+                                ))
                                 .clicked()
                             {
                                 self.update_error = None;
@@ -805,15 +839,20 @@ impl MivioUi {
                         }
 
                         let inspector_btn = ui
-                            .add(toggle_button("Inspector", self.state.detail_panel_open))
-                            .on_hover_text("Toggle Detail Card (D / Tab)");
+                            .add(toggle_button(
+                                self.tr("Inspector", "詳細"),
+                                self.state.detail_panel_open,
+                            ))
+                            .on_hover_text(
+                                self.tr("Toggle Detail Card (D / Tab)", "詳細パネル切替 (D / Tab)"),
+                            );
                         if inspector_btn.clicked() {
                             self.state.detail_panel_open = !self.state.detail_panel_open;
                         }
 
                         let hud_btn = ui
                             .add(toggle_button("HUD", self.state.hud_visible))
-                            .on_hover_text("Toggle Pill HUD (H)");
+                            .on_hover_text(self.tr("Toggle Pill HUD (H)", "HUD 表示切替 (H)"));
                         if hud_btn.clicked() {
                             self.state.hud_visible = !self.state.hud_visible;
                             self.prefs.hud_visible = self.state.hud_visible;
@@ -822,11 +861,14 @@ impl MivioUi {
                         if matches!(self.state.phase, AppPhase::Ready { .. })
                             && ui
                                 .add(ghost_button_rich(
-                                    RichText::new(self.zoom_mode.label())
+                                    RichText::new(self.zoom_mode.label_localized(is_ja))
                                         .monospace()
                                         .color(theme::TEXT_PRIMARY),
                                 ))
-                                .on_hover_text("Click to toggle Fit / 100% (F / 1)")
+                                .on_hover_text(self.tr(
+                                    "Click to toggle Fit / 100% (F / 1)",
+                                    "クリックで 全体 / 100% 切替 (F / 1)",
+                                ))
                                 .clicked()
                         {
                             self.zoom_mode = match self.zoom_mode {
@@ -857,35 +899,54 @@ impl MivioUi {
         let mut close_clicked = false;
         let mut install_clicked = false;
 
-        egui::Window::new("アップデート")
+        let is_ja = self.prefs.language.is_ja();
+        let modal_title = if is_ja {
+            "アップデート"
+        } else {
+            "Update Available"
+        };
+        let heading = if is_ja {
+            format!("新しいバージョン {} が利用可能です", info.tag)
+        } else {
+            format!("Version {} is available", info.tag)
+        };
+        let detail = if is_ja {
+            format!(
+                "現在 v{} → 最新 v{}。GitHub Releases から Windows インストーラを取得し、SHA-256 を検証してから起動します。",
+                env!("CARGO_PKG_VERSION"),
+                info.version
+            )
+        } else {
+            format!(
+                "Current v{} -> Latest v{}. Downloads the Windows installer from GitHub Releases and verifies SHA-256 before launching.",
+                env!("CARGO_PKG_VERSION"),
+                info.version
+            )
+        };
+        egui::Window::new(modal_title)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .max_width(380.0)
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new(format!("新しいバージョン {} が利用可能です", info.tag))
+                    RichText::new(heading)
                         .strong()
                         .size(15.0)
                         .color(theme::TEXT_PRIMARY),
                 );
                 ui.add_space(6.0);
-                ui.label(
-                    RichText::new(format!(
-                        "現在 v{} → 最新 v{}。GitHub Releases から Windows インストーラを取得し、SHA-256 を検証してから起動します。",
-                        env!("CARGO_PKG_VERSION"),
-                        info.version
-                    ))
-                    .small()
-                    .color(theme::TEXT_SECONDARY),
-                );
+                ui.label(RichText::new(detail).small().color(theme::TEXT_SECONDARY));
 
                 if self.update_downloading {
                     ui.add_space(10.0);
                     ui.label(
-                        RichText::new("インストーラをダウンロード・SHA-256検証中...")
-                            .small()
-                            .color(theme::ACCENT_PRIMARY),
+                        RichText::new(self.tr(
+                            "Downloading installer and verifying SHA-256...",
+                            "インストーラをダウンロード・SHA-256検証中...",
+                        ))
+                        .small()
+                        .color(theme::ACCENT_PRIMARY),
                     );
                 }
 
@@ -898,9 +959,9 @@ impl MivioUi {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let install_btn = egui::Button::new(
                         RichText::new(if self.update_downloading {
-                            "更新中..."
+                            self.tr("Updating...", "更新中...")
                         } else {
-                            "今すぐ更新"
+                            self.tr("Update Now", "今すぐ更新")
                         })
                         .strong()
                         .color(theme::TEXT_ON_ACCENT),
@@ -917,7 +978,10 @@ impl MivioUi {
                     }
 
                     if ui
-                        .add_enabled(!self.update_downloading, egui::Button::new("あとで"))
+                        .add_enabled(
+                            !self.update_downloading,
+                            egui::Button::new(self.tr("Later", "あとで")),
+                        )
                         .clicked()
                     {
                         close_clicked = true;

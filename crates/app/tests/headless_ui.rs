@@ -729,3 +729,29 @@ fn update_available_event_populates_ui_and_handles_failure() {
     assert!(!h.ui.update_downloading);
     assert_eq!(h.ui.update_error.as_deref(), Some("network timeout"));
 }
+
+#[test]
+fn language_toggle_switches_between_en_and_ja_cleanly() {
+    let mut h = Harness::new(0, None);
+    assert_eq!(h.ui.prefs.language, mivio_app::adapters::UiLanguage::En);
+    assert_eq!(h.ui.prefs.language.button_label(), "EN");
+    h.ui.prefs.language = h.ui.prefs.language.toggle();
+    assert_eq!(h.ui.prefs.language, mivio_app::adapters::UiLanguage::Ja);
+    assert_eq!(h.ui.prefs.language.button_label(), "日本語");
+
+    let _ = h.step(
+        10,
+        [1280.0, 760.0],
+        vec![],
+        vec![BgEvent::ConfigLoaded, BgEvent::FfmpegInitOk],
+    );
+    let _ = h.step(MIN_SPLASH_MS, [1280.0, 760.0], vec![], vec![]);
+    let _ = h.step(
+        MIN_SPLASH_MS + TRANSITION_MS + 10,
+        [1280.0, 760.0],
+        vec![],
+        vec![],
+    );
+    assert!(matches!(h.ui.state.phase, AppPhase::Idle));
+    assert_eq!(h.ui.prefs.language.toggle().button_label(), "EN");
+}

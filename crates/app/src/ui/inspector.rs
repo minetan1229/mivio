@@ -68,7 +68,7 @@ impl MivioUi {
             };
 
             ui.label(
-                RichText::new("Frame & Timing")
+                RichText::new(self.tr("Frame & Timing", "フレーム・時間"))
                     .small()
                     .strong()
                     .color(theme::TEXT_MUTED),
@@ -108,23 +108,27 @@ impl MivioUi {
 
             ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Copy TSV").on_hover_text("Ctrl+C").clicked() {
+                if ui
+                    .button(self.tr("Copy TSV", "TSV コピー"))
+                    .on_hover_text("Ctrl+C")
+                    .clicked()
+                {
                     do_copy_tsv = true;
                 }
-                if ui.button("Copy CSV").clicked() {
+                if ui.button(self.tr("Copy CSV", "CSV コピー")).clicked() {
                     do_copy_csv = true;
                 }
-                if ui.button("TSV Header").clicked() {
+                if ui.button(self.tr("TSV Header", "TSV ヘッダ")).clicked() {
                     do_copy_header_tsv = true;
                 }
-                if ui.button("CSV Header").clicked() {
+                if ui.button(self.tr("CSV Header", "CSV ヘッダ")).clicked() {
                     do_copy_header_csv = true;
                 }
             });
 
             ui.add_space(14.0);
             ui.label(
-                RichText::new("Stream")
+                RichText::new(self.tr("Stream", "ストリーム情報"))
                     .small()
                     .strong()
                     .color(theme::TEXT_MUTED),
@@ -172,7 +176,7 @@ impl MivioUi {
 
             ui.add_space(14.0);
             ui.label(
-                RichText::new("Frame Cache")
+                RichText::new(self.tr("Frame Cache", "フレームキャッシュ"))
                     .small()
                     .strong()
                     .color(theme::TEXT_MUTED),
@@ -191,24 +195,32 @@ impl MivioUi {
 
             ui.add_space(14.0);
             ui.label(
-                RichText::new("Export")
+                RichText::new(self.tr("Export", "書き出し"))
                     .small()
                     .strong()
                     .color(theme::TEXT_MUTED),
             );
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Save PNG").on_hover_text("Ctrl+S").clicked() {
+                if ui
+                    .button(self.tr("Save PNG", "PNG 保存"))
+                    .on_hover_text("Ctrl+S")
+                    .clicked()
+                {
                     do_save_png = true;
                 }
                 if ui
-                    .button("Copy Image")
+                    .button(self.tr("Copy Image", "画像コピー"))
                     .on_hover_text("Ctrl+Shift+C")
                     .clicked()
                 {
                     do_copy_img = true;
                 }
-                if ui.button("Open File").on_hover_text("Ctrl+O").clicked() {
+                if ui
+                    .button(self.tr("Open File", "ファイルを開く"))
+                    .on_hover_text("Ctrl+O")
+                    .clicked()
+                {
                     do_open = true;
                 }
             });
@@ -254,40 +266,58 @@ impl MivioUi {
 
         let mut submit = false;
         let mut close = false;
-        egui::Window::new("Jump to Frame")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.label(
-                    RichText::new(format!("Enter 0-based frame index (0 .. {max_idx})"))
-                        .small()
-                        .color(theme::TEXT_SECONDARY),
-                );
-                let resp = ui.text_edit_singleline(&mut self.jump_input);
-                if self.jump_focus_pending {
-                    resp.request_focus();
-                    self.jump_focus_pending = false;
-                }
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+        let is_ja = self.prefs.language.is_ja();
+        egui::Window::new(if is_ja {
+            "フレームへ移動"
+        } else {
+            "Jump to Frame"
+        })
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.label(
+                RichText::new(if is_ja {
+                    format!("0始まりのフレーム番号を入力 (0 .. {max_idx})")
+                } else {
+                    format!("Enter 0-based frame index (0 .. {max_idx})")
+                })
+                .small()
+                .color(theme::TEXT_SECONDARY),
+            );
+            let resp = ui.text_edit_singleline(&mut self.jump_input);
+            if self.jump_focus_pending {
+                resp.request_focus();
+                self.jump_focus_pending = false;
+            }
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                submit = true;
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let jump_btn = egui::Button::new(
+                    RichText::new(if is_ja { "移動" } else { "Jump" })
+                        .strong()
+                        .color(theme::TEXT_ON_ACCENT),
+                )
+                .fill(theme::ACCENT_PRIMARY)
+                .stroke(Stroke::NONE)
+                .rounding(Rounding::same(theme::RADIUS_CONTROL));
+                if ui.add(jump_btn).clicked() {
                     submit = true;
                 }
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let jump_btn = egui::Button::new(
-                        RichText::new("Jump").strong().color(theme::TEXT_ON_ACCENT),
-                    )
-                    .fill(theme::ACCENT_PRIMARY)
-                    .stroke(Stroke::NONE)
-                    .rounding(Rounding::same(theme::RADIUS_CONTROL));
-                    if ui.add(jump_btn).clicked() {
-                        submit = true;
-                    }
-                    if ui.add(ghost_button("Cancel")).clicked() {
-                        close = true;
-                    }
-                });
+                if ui
+                    .add(ghost_button(if is_ja {
+                        "キャンセル"
+                    } else {
+                        "Cancel"
+                    }))
+                    .clicked()
+                {
+                    close = true;
+                }
             });
+        });
 
         if submit {
             if let Ok(idx) = self.jump_input.trim().parse::<usize>() {
@@ -296,7 +326,13 @@ impl MivioUi {
                 }
                 self.jump_modal_open = false;
             } else {
-                self.state.status_notice = Some("Enter a valid 0-based frame index".to_string());
+                self.state.status_notice = Some(
+                    self.tr(
+                        "Enter a valid 0-based frame index",
+                        "0始まりの有効なフレーム番号を入力してください",
+                    )
+                    .to_string(),
+                );
             }
         } else if close {
             self.jump_modal_open = false;

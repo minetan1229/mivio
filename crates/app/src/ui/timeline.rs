@@ -288,7 +288,7 @@ impl MivioUi {
             if !compact
                 && ui
                     .add(ghost_button("|<"))
-                    .on_hover_text("First frame (Home)")
+                    .on_hover_text(self.tr("First frame (Home)", "最初のフレーム (Home)"))
                     .clicked()
             {
                 jump_target = Some(0);
@@ -308,7 +308,11 @@ impl MivioUi {
             {
                 step_delta = Some(-1);
             }
-            let play_label = if is_playing { "Pause" } else { "Play" };
+            let play_label = if is_playing {
+                self.tr("Pause", "一時停止")
+            } else {
+                self.tr("Play", "再生")
+            };
             let play_btn = egui::Button::new(
                 RichText::new(play_label)
                     .strong()
@@ -338,7 +342,7 @@ impl MivioUi {
             if !compact
                 && ui
                     .add(ghost_button(">|"))
-                    .on_hover_text("Last frame (End)")
+                    .on_hover_text(self.tr("Last frame (End)", "最後のフレーム (End)"))
                     .clicked()
             {
                 jump_target = Some(total.saturating_sub(1));
@@ -347,23 +351,23 @@ impl MivioUi {
             ui.add_space(6.0);
 
             if ui
-                .add(ghost_button("Set T0"))
-                .on_hover_text("Mark reference (T)")
+                .add(ghost_button(self.tr("Set T0", "T0 設定")))
+                .on_hover_text(self.tr("Mark reference (T)", "基準フレーム設定 (T)"))
                 .clicked()
             {
                 set_t0 = true;
             }
             if !compact
                 && ui
-                    .add_enabled(has_t0, ghost_button("Jump T0"))
-                    .on_hover_text("Jump to T0 (Ctrl+T)")
+                    .add_enabled(has_t0, ghost_button(self.tr("Jump T0", "T0 移動")))
+                    .on_hover_text(self.tr("Jump to T0 (Ctrl+T)", "T0 へ移動 (Ctrl+T)"))
                     .clicked()
             {
                 jump_t0 = true;
             }
             if !compact
                 && ui
-                    .add_enabled(has_t0, ghost_button("Clear T0"))
+                    .add_enabled(has_t0, ghost_button(self.tr("Clear T0", "T0 解除")))
                     .on_hover_text("Shift+T")
                     .clicked()
             {
@@ -374,7 +378,9 @@ impl MivioUi {
                 let pos_text = format!("#{displayed} / {}", total.saturating_sub(1));
                 if ui
                     .button(RichText::new(pos_text).monospace())
-                    .on_hover_text("Jump to frame (G / Ctrl+G)")
+                    .on_hover_text(
+                        self.tr("Jump to frame (G / Ctrl+G)", "フレームへ移動 (G / Ctrl+G)"),
+                    )
                     .clicked()
                 {
                     open_jump = true;
