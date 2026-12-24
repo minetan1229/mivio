@@ -2,6 +2,15 @@
 
 All notable changes to `mivio` are documented in this file.
 
+## [1.2.0] - 2026-12-24
+
+### Added
+
+- **Windows Icon Resource Embedding**: Generated multi-size `assets/mivio.ico` (16–256px) from `assets/icon.svg`, embedded it into `mivio.exe` via `crates/app/build.rs` (`winresource`), and configured `SetupIconFile` in `tools/mivio.iss`.
+- **Seamless Dark Custom Titlebar**: Enabled frameless window mode (`.with_decorations(false)`) with a custom dark titlebar (`titlebar.rs`) supporting drag-to-move, double-click maximize, 8-direction resize handles, fullscreen auto-hide, and native-style Minimize/Maximize/Close controls.
+- **2.0s Playful Boot Animation**: Embedded OFL-1.1 `Rubik-Bold` (`assets/fonts/Rubik-Bold.ttf`, `licenses/OFL-Rubik.txt`) and upgraded `boot.rs` (`MIN_SPLASH_MS = 2000`) to animate the cat-`m` emblem followed by bouncy `ivio` lettering and subtle mini-sparks while preserving 0% idle CPU after transition.
+- **GitHub Releases Auto-Update Checker & Verified Installer Launch**: Added zero-dependency SemVer / `SHA256SUMS.txt` / trusted-URL validation in `crates/core/src/update.rs`, non-blocking background release polling in `crates/app/src/updater.rs`, a titlebar `Update vX.Y.Z` notification pill, and a confirmation modal that downloads, verifies SHA-256 against `SHA256SUMS.txt`, and launches the Windows installer.
+
 ## [1.1.0] - 2026-12-23
 
 ### Added

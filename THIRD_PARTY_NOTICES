@@ -44,6 +44,7 @@ notices and license texts are bundled under `licenses/fonts/`:
 - Hack-Regular — MIT / Bitstream Vera License (`licenses/fonts/Hack-Regular.txt`)
 - NotoEmoji-Regular — SIL Open Font License 1.1 (`licenses/fonts/OFL.txt`)
 - emoji-icon-font — MIT License (`licenses/fonts/emoji-icon-font-mit-license.txt`)
+- Rubik-Bold — SIL Open Font License 1.1 (`licenses/OFL-Rubik.txt`)
 
 -------------------------------------------------------------------------------
 3. Rust Crate Dependencies (Direct and Transitive)
