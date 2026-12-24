@@ -73,6 +73,7 @@ impl MivioUi {
         };
         let mut letter_widths = [0.0_f32; 4];
         let mut letter_heights = [0.0_f32; 4];
+        let mut ref_baseline_from_top = brand_size * 0.78;
         for (idx, ch) in letters.iter().enumerate() {
             let galley = painter.layout_no_wrap(
                 (*ch).to_string(),
@@ -81,14 +82,19 @@ impl MivioUi {
             );
             letter_widths[idx] = galley.size().x;
             letter_heights[idx] = galley.size().y;
+            if *ch == "v" && galley.mesh_bounds.is_positive() {
+                ref_baseline_from_top = galley.mesh_bounds.bottom();
+            }
         }
         let ivio_w: f32 = letter_widths.iter().sum::<f32>() + 3.0;
-        let gap = 4.0_f32;
+        let gap = 2.0_f32;
         let total_w = emblem_w + gap + ivio_w;
         let start_x = center.x - total_w * 0.5;
 
+        let emblem_scale = emblem_w / 176.0;
+        let m_bottom_offset = (180.0 - 52.0 + 12.5) * emblem_scale;
         let emblem_rect = Rect::from_min_size(
-            Pos2::new(start_x, lockup_baseline_y - emblem_h + 6.0),
+            Pos2::new(start_x, lockup_baseline_y - m_bottom_offset),
             Vec2::new(emblem_w, emblem_h),
         );
         paint_animated_cat_m(painter, emblem_rect, u, alpha);
@@ -102,13 +108,14 @@ impl MivioUi {
             if ch_alpha > 0.01 {
                 let effective_size =
                     (brand_size * (0.94 + 0.06 * sample.scale_y)).clamp(48.0, 74.0);
+                let size_ratio = effective_size / brand_size;
                 let galley = painter.layout_no_wrap(
                     (*ch).to_string(),
                     make_font(effective_size),
                     theme::with_alpha(theme::TEXT_PURE_WHITE, ch_alpha),
                 );
                 let gx = cursor_x + (letter_widths[idx] - galley.size().x) * 0.5;
-                let gy = lockup_baseline_y - galley.size().y + 10.0 + sample.y;
+                let gy = lockup_baseline_y - ref_baseline_from_top * size_ratio + sample.y;
                 painter.galley(
                     Pos2::new(gx, gy),
                     galley,

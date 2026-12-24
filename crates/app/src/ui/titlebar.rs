@@ -20,12 +20,14 @@ pub(super) fn handle_window_resize_and_border(ctx: &egui::Context) {
     }
 
     let screen = ctx.screen_rect();
-    let layer_id = egui::LayerId::new(Order::Foreground, egui::Id::new("mivio_window_border"));
-    ctx.layer_painter(layer_id).rect_stroke(
-        screen.shrink(0.5),
-        Rounding::ZERO,
-        Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
-    );
+    if !crate::adapters::has_native_rounded_border() {
+        let layer_id = egui::LayerId::new(Order::Foreground, egui::Id::new("mivio_window_border"));
+        ctx.layer_painter(layer_id).rect_stroke(
+            screen.shrink(0.5),
+            Rounding::same(8.0),
+            Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
+        );
+    }
 
     let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
     let Some(pos) = pointer_pos else {
@@ -73,17 +75,16 @@ pub(super) fn render_boot_titlebar(ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
                 paint_titlebar_brand(ui);
-                let drag_rect = ui.available_rect_before_wrap();
-                let drag_width = (drag_rect.width() - WIN_BTN_SIZE.x * 3.0 - 16.0).max(0.0);
-                if drag_width > 0.0 {
-                    let (_, resp) = ui.allocate_exact_size(
-                        Vec2::new(drag_width, ui.available_height()),
-                        Sense::click_and_drag(),
-                    );
-                    handle_drag_response(ctx, &resp);
-                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     render_window_controls(ui, ctx);
+                    let rem = ui.available_size();
+                    if rem.x > 8.0 {
+                        let (_, resp) = ui.allocate_exact_size(
+                            Vec2::new(rem.x, ui.available_height()),
+                            Sense::click_and_drag(),
+                        );
+                        handle_drag_response(ctx, &resp);
+                    }
                 });
             });
         });
@@ -112,26 +113,30 @@ pub(super) fn handle_drag_response(ctx: &egui::Context, response: &egui::Respons
 pub(super) fn render_window_controls(ui: &mut egui::Ui, ctx: &egui::Context) {
     let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
-    if window_control_button(ui, WindowButtonKind::Close, false)
-        .on_hover_text("Close")
-        .clicked()
-    {
-        ctx.send_viewport_cmd(ViewportCommand::Close);
-    }
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
 
-    if window_control_button(ui, WindowButtonKind::Maximize, is_maximized)
-        .on_hover_text(if is_maximized { "Restore" } else { "Maximize" })
-        .clicked()
-    {
-        ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
-    }
+        if window_control_button(ui, WindowButtonKind::Close, false)
+            .on_hover_text("Close")
+            .clicked()
+        {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
 
-    if window_control_button(ui, WindowButtonKind::Minimize, false)
-        .on_hover_text("Minimize")
-        .clicked()
-    {
-        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-    }
+        if window_control_button(ui, WindowButtonKind::Maximize, is_maximized)
+            .on_hover_text(if is_maximized { "Restore" } else { "Maximize" })
+            .clicked()
+        {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
+        }
+
+        if window_control_button(ui, WindowButtonKind::Minimize, false)
+            .on_hover_text("Minimize")
+            .clicked()
+        {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        }
+    });
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

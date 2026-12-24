@@ -45,7 +45,7 @@ pub const RADIUS_HUD: f32 = 10.0;
 pub const RADIUS_CONTROL: f32 = 8.0;
 pub const RADIUS_PILL: f32 = 18.0;
 
-pub const TOP_BAR_HEIGHT: f32 = 34.0;
+pub const TOP_BAR_HEIGHT: f32 = 38.0;
 pub const TIMELINE_HEIGHT: f32 = 36.0;
 pub const TRANSPORT_HEIGHT: f32 = 40.0;
 pub const DOCK_OUTER_MARGIN: f32 = 10.0;

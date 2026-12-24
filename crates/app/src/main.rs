@@ -44,6 +44,7 @@ impl MivioApp {
 
 impl eframe::App for MivioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        mivio_app::adapters::apply_windows_rounded_corners();
         let now_ms = self.clock.now_ms();
         let events = self.worker.drain_events();
         let actions = self

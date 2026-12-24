@@ -341,3 +341,97 @@ fn detect_total_system_ram_bytes() -> Option<u64> {
 pub fn detect_auto_cache_budget_bytes() -> usize {
     mivio_core::cache::compute_auto_cache_budget(detect_total_system_ram_bytes())
 }
+
+#[cfg(target_os = "windows")]
+mod win_dwm_chrome {
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWCP_ROUND: u32 = 2;
+    const BORDER_COLORREF: u32 = 0x0036_2B27;
+
+    static APPLIED: AtomicBool = AtomicBool::new(false);
+
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumThreadWindows(
+            dw_thread_id: u32,
+            lpfn: unsafe extern "system" fn(isize, isize) -> i32,
+            lparam: isize,
+        ) -> i32;
+    }
+
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: isize,
+            dw_attribute: u32,
+            pv_attribute: *const c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+
+    unsafe extern "system" fn apply_to_hwnd(hwnd: isize, _lparam: isize) -> i32 {
+        let pref = DWMWCP_ROUND;
+        let hr = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&pref as *const u32).cast::<c_void>(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        if hr == 0 {
+            let border = BORDER_COLORREF;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                (&border as *const u32).cast::<c_void>(),
+                std::mem::size_of::<u32>() as u32,
+            );
+            APPLIED.store(true, Ordering::Release);
+        }
+        1
+    }
+
+    pub fn apply() -> bool {
+        if APPLIED.load(Ordering::Acquire) {
+            return true;
+        }
+        unsafe {
+            let tid = GetCurrentThreadId();
+            EnumThreadWindows(tid, apply_to_hwnd, 0);
+        }
+        APPLIED.load(Ordering::Acquire)
+    }
+
+    pub fn is_active() -> bool {
+        APPLIED.load(Ordering::Acquire)
+    }
+}
+
+pub fn apply_windows_rounded_corners() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        win_dwm_chrome::apply()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+pub fn has_native_rounded_border() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        win_dwm_chrome::is_active()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
