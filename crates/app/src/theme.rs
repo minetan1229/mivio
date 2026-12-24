@@ -89,6 +89,25 @@ pub fn with_alpha(color: Color32, alpha_factor: f32) -> Color32 {
     color.linear_multiply(clamped)
 }
 
+pub fn blend_over_canvas(color: Color32, t: f32, layer_alpha: f32) -> Color32 {
+    let f = t.clamp(0.0, 1.0);
+    let mix = |bg: u8, fg: u8| -> u8 {
+        (bg as f32 + (fg as f32 - bg as f32) * f)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    let blended = Color32::from_rgb(
+        mix(BG_CANVAS.r(), color.r()),
+        mix(BG_CANVAS.g(), color.g()),
+        mix(BG_CANVAS.b(), color.b()),
+    );
+    if layer_alpha >= 0.999 {
+        blended
+    } else {
+        with_alpha(blended, layer_alpha)
+    }
+}
+
 pub fn apply_theme(ctx: &egui::Context) {
     let mut visuals = Visuals::dark();
     visuals.extreme_bg_color = BG_CANVAS;

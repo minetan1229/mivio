@@ -496,10 +496,10 @@ fn cubic_bezier(p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, t: f32) -> Pos2 {
 
 fn paint_animated_cat_m(painter: &Painter, rect: Rect, u: f32, layer_alpha: f32) {
     let b = lively_bounce(clamp01((u - 0.02) / 0.38), 20.0, 18.0);
-    let alpha = layer_alpha * b.alpha;
-    if alpha <= 0.01 {
+    if b.alpha <= 0.01 || layer_alpha <= 0.01 {
         return;
     }
+    let tint = |c: egui::Color32| theme::blend_over_canvas(c, b.alpha, layer_alpha);
 
     let scale = rect.width() / 176.0;
     let map = |vx: f32, vy: f32| {
@@ -548,14 +548,10 @@ fn paint_animated_cat_m(painter: &Painter, rect: Rect, u: f32, layer_alpha: f32)
         let tail_w = 11.0 * scale;
         painter.add(Shape::line(
             pts.clone(),
-            Stroke::new(tail_w, theme::with_alpha(theme::ICON_EAR_OUTER, alpha)),
+            Stroke::new(tail_w, tint(theme::ICON_EAR_OUTER)),
         ));
         if let Some(&tip) = pts.last() {
-            painter.circle_filled(
-                tip,
-                tail_w * 0.55,
-                theme::with_alpha(theme::ICON_TAIL_ACCENT, alpha),
-            );
+            painter.circle_filled(tip, tail_w * 0.55, tint(theme::ICON_TAIL_ACCENT));
         }
     }
 
@@ -575,12 +571,12 @@ fn paint_animated_cat_m(painter: &Painter, rect: Rect, u: f32, layer_alpha: f32)
                 };
                 painter.add(Shape::convex_polygon(
                     outer.into_iter().map(tf).collect(),
-                    theme::with_alpha(theme::ICON_EAR_OUTER, alpha),
+                    tint(theme::ICON_EAR_OUTER),
                     Stroke::NONE,
                 ));
                 painter.add(Shape::convex_polygon(
                     inner.into_iter().map(tf).collect(),
-                    theme::with_alpha(theme::ICON_EAR_ACCENT, alpha),
+                    tint(theme::ICON_EAR_ACCENT),
                     Stroke::NONE,
                 ));
             };
@@ -598,38 +594,55 @@ fn paint_animated_cat_m(painter: &Painter, rect: Rect, u: f32, layer_alpha: f32)
         );
     }
 
-    let mut m_pts = Vec::with_capacity(64);
-    m_pts.push(map(76.0, 180.0));
-    m_pts.push(map(76.0, 114.0));
-    for i in 1..=14 {
-        let ang = std::f32::consts::PI * (1.0 - i as f32 / 14.0);
-        m_pts.push(map(102.0 + 26.0 * ang.cos(), 114.0 - 26.0 * ang.sin()));
+    let mut stroke1 = Vec::with_capacity(20);
+    stroke1.push(map(76.0, 180.0));
+    stroke1.push(map(76.0, 114.0));
+    for i in 1..=16 {
+        let ang = std::f32::consts::PI * (1.0 - i as f32 / 16.0);
+        stroke1.push(map(102.0 + 26.0 * ang.cos(), 114.0 - 26.0 * ang.sin()));
     }
-    m_pts.push(map(128.0, 180.0));
-    m_pts.push(map(128.0, 114.0));
-    for i in 1..=14 {
-        let ang = std::f32::consts::PI * (1.0 - i as f32 / 14.0);
-        m_pts.push(map(154.0 + 26.0 * ang.cos(), 114.0 - 26.0 * ang.sin()));
-    }
-    m_pts.push(map(180.0, 144.0));
+    stroke1.push(map(128.0, 180.0));
 
+    let mut stroke2 = Vec::with_capacity(20);
+    stroke2.push(map(128.0, 114.0));
+    for i in 1..=16 {
+        let ang = std::f32::consts::PI * (1.0 - i as f32 / 16.0);
+        stroke2.push(map(154.0 + 26.0 * ang.cos(), 114.0 - 26.0 * ang.sin()));
+    }
+    stroke2.push(map(180.0, 144.0));
+
+    let len1 = polyline_len(&stroke1);
+    let len2 = polyline_len(&stroke2);
     let m_frac = ease_out_expo(clamp01((u - 0.02) / 0.26));
-    let drawn = trim_polyline(&m_pts, m_frac);
-    let stroke_w = 24.0 * scale;
-    let stroke_col = theme::with_alpha(theme::TEXT_PURE_WHITE, alpha);
-    if drawn.len() >= 2 {
+    let target_len = (len1 + len2) * m_frac;
+
+    let stroke_w = 25.0 * scale;
+    let stroke_col = tint(theme::TEXT_PURE_WHITE);
+
+    let drawn1 = trim_polyline_to_len(&stroke1, target_len.min(len1));
+    if drawn1.len() >= 2 {
         painter.add(Shape::line(
-            drawn.clone(),
+            drawn1.clone(),
             Stroke::new(stroke_w, stroke_col),
         ));
-        if let Some(&first) = drawn.first() {
+        if let Some(&first) = drawn1.first() {
             painter.circle_filled(first, stroke_w * 0.5, stroke_col);
         }
-        if let Some(&last) = drawn.last() {
+        if let Some(&last) = drawn1.last() {
             painter.circle_filled(last, stroke_w * 0.5, stroke_col);
         }
-        for &pt in &drawn[1..drawn.len() - 1] {
-            painter.circle_filled(pt, stroke_w * 0.48, stroke_col);
+    }
+
+    if target_len > len1 {
+        let drawn2 = trim_polyline_to_len(&stroke2, target_len - len1);
+        if drawn2.len() >= 2 {
+            painter.add(Shape::line(
+                drawn2.clone(),
+                Stroke::new(stroke_w, stroke_col),
+            ));
+            if let Some(&last) = drawn2.last() {
+                painter.circle_filled(last, stroke_w * 0.5, stroke_col);
+            }
         }
     }
 
@@ -641,23 +654,19 @@ fn paint_animated_cat_m(painter: &Painter, rect: Rect, u: f32, layer_alpha: f32)
         painter.circle_filled(
             dot_center,
             12.5 * scale * dot_s,
-            theme::with_alpha(theme::ICON_TAIL_ACCENT, alpha),
+            tint(theme::ICON_TAIL_ACCENT),
         );
     }
 }
 
-fn trim_polyline(pts: &[Pos2], frac: f32) -> Vec<Pos2> {
-    if pts.len() < 2 || frac <= 0.0 {
+fn polyline_len(pts: &[Pos2]) -> f32 {
+    pts.windows(2).map(|pair| pair[0].distance(pair[1])).sum()
+}
+
+fn trim_polyline_to_len(pts: &[Pos2], target: f32) -> Vec<Pos2> {
+    if pts.len() < 2 || target <= 0.0 {
         return Vec::new();
     }
-    if frac >= 1.0 {
-        return pts.to_vec();
-    }
-    let mut total_len = 0.0_f32;
-    for pair in pts.windows(2) {
-        total_len += pair[0].distance(pair[1]);
-    }
-    let target = total_len * frac;
     let mut out = vec![pts[0]];
     let mut acc = 0.0_f32;
     for pair in pts.windows(2) {
@@ -669,7 +678,7 @@ fn trim_polyline(pts: &[Pos2], frac: f32) -> Vec<Pos2> {
                 lerp(pair[0].x, pair[1].x, t),
                 lerp(pair[0].y, pair[1].y, t),
             ));
-            break;
+            return out;
         }
         acc += seg;
         out.push(pair[1]);
