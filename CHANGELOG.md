@@ -2,6 +2,12 @@
 
 All notable changes to `mivio` are documented in this file.
 
+## [1.2.4] - 2026-12-24
+
+### Fixed
+
+- **Top Bar Filename Vertical Alignment & Visual Consistency**: Replaced the vertical `ui.scope` wrapper around the top-bar filename with a centered `left_to_right(Align::Center)` layout so filenames align on the exact centerline with controls and pills. Unified top-bar meta pills (`RADIUS_PILL` + `1px` `BORDER_SUBTLE` stroke, `6px` item spacing) and added a matching `1px` `BORDER_SUBTLE` frame with refined padding to the viewport HUD card.
+
 ## [1.2.3] - 2026-12-24
 
 ### Fixed
