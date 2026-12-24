@@ -732,7 +732,7 @@ fn update_available_event_populates_ui_and_handles_failure() {
 
 #[test]
 fn language_toggle_switches_between_en_and_ja_cleanly() {
-    let mut h = Harness::new(0, None);
+    let mut h = Harness::new(None);
     assert_eq!(h.ui.prefs.language, mivio_app::adapters::UiLanguage::En);
     assert_eq!(h.ui.prefs.language.button_label(), "EN");
     h.ui.prefs.language = h.ui.prefs.language.toggle();

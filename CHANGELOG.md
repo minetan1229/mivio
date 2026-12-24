@@ -2,6 +2,12 @@
 
 All notable changes to `mivio` are documented in this file.
 
+## [1.2.6] - 2026-12-24
+
+### Fixed
+
+- **Headless UI Language Test**: Fixed `Harness::new(None)` arity in `language_toggle_switches_between_en_and_ja_cleanly` so CI and release workflows build cleanly.
+
 ## [1.2.5] - 2026-12-24
 
 ### Added
