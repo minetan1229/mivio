@@ -82,6 +82,9 @@ impl MivioUi {
         });
 
         if self.tool_mode != ToolMode::Inspect && !space_held {
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            }
             if let Some((draw_rect, fw, fh)) = draw_rect_opt {
                 self.handle_viewport_measurement_pointer(&response, draw_rect, fw, fh);
             }
@@ -103,7 +106,16 @@ impl MivioUi {
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                 Color32::WHITE,
             );
-            paint_tracking_overlays(&clipped, draw_rect, fw, fh, session);
+            paint_tracking_overlays(
+                &clipped,
+                draw_rect,
+                fw,
+                fh,
+                session,
+                self.tool_mode,
+                self.auto_snap_assist,
+                self.prefs.language.is_ja(),
+            );
         }
 
         if self.state.hud_visible {
@@ -399,22 +411,49 @@ fn apply_drag_target(
     }
 }
 
+fn draw_dashed_line(painter: &Painter, a: Pos2, b: Pos2, stroke: Stroke, dash: f32, gap: f32) {
+    let delta = b - a;
+    let total = delta.length();
+    if !total.is_finite() || total <= 1e-3 || dash <= 0.0 || gap < 0.0 {
+        return;
+    }
+    let dir = delta / total;
+    let mut t = 0.0_f32;
+    while t < total {
+        let end = (t + dash).min(total);
+        painter.line_segment([a + dir * t, a + dir * end], stroke);
+        t += dash + gap;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn paint_tracking_overlays(
     painter: &Painter,
     draw_rect: Rect,
     fw: u32,
     fh: u32,
     session: &VideoSession,
+    tool_mode: ToolMode,
+    auto_snap_assist: bool,
+    is_ja: bool,
 ) {
     let to_screen = |pt: Point2D| pixel_to_screen(pt, draw_rect, fw, fh);
 
     if let Some(p1) = session.tracking.calibration_p1 {
         let s1 = to_screen(p1);
-        painter.circle_filled(s1, 4.5, theme::OVERLAY_CALIBRATION);
+        painter.rect_filled(
+            Rect::from_center_size(s1, Vec2::splat(7.0)),
+            Rounding::same(1.5),
+            theme::OVERLAY_CALIBRATION,
+        );
         if let Some(p2) = session.tracking.calibration_p2 {
             let s2 = to_screen(p2);
             painter.line_segment([s1, s2], Stroke::new(2.0_f32, theme::OVERLAY_CALIBRATION));
-            painter.circle_filled(s2, 4.5, theme::OVERLAY_CALIBRATION);
+            painter.rect_filled(
+                Rect::from_center_size(s2, Vec2::splat(7.0)),
+                Rounding::same(1.5),
+                theme::OVERLAY_CALIBRATION,
+            );
             let mid = Pos2::new((s1.x + s2.x) * 0.5, (s1.y + s2.y) * 0.5 - 10.0);
             paint_overlay_badge(
                 painter,
@@ -432,7 +471,14 @@ fn paint_tracking_overlays(
             FloorLine::Horizontal { y_px } => {
                 let s_l = to_screen(Point2D::new(0.0, y_px));
                 let s_r = to_screen(Point2D::new(f64::from(fw), y_px));
-                painter.line_segment([s_l, s_r], Stroke::new(1.5_f32, theme::OVERLAY_FLOOR));
+                draw_dashed_line(
+                    painter,
+                    s_l,
+                    s_r,
+                    Stroke::new(1.5_f32, theme::OVERLAY_FLOOR),
+                    8.0,
+                    5.0,
+                );
                 if let Some(p1) = session.tracking.floor_p1 {
                     painter.circle_filled(to_screen(p1), 4.0, theme::OVERLAY_FLOOR);
                 }
@@ -440,7 +486,14 @@ fn paint_tracking_overlays(
             FloorLine::TwoPoint { p1_px, p2_px } => {
                 let s1 = to_screen(p1_px);
                 let s2 = to_screen(p2_px);
-                painter.line_segment([s1, s2], Stroke::new(1.5_f32, theme::OVERLAY_FLOOR));
+                draw_dashed_line(
+                    painter,
+                    s1,
+                    s2,
+                    Stroke::new(1.5_f32, theme::OVERLAY_FLOOR),
+                    8.0,
+                    5.0,
+                );
                 painter.circle_filled(s1, 4.0, theme::OVERLAY_FLOOR);
                 painter.circle_filled(s2, 4.0, theme::OVERLAY_FLOOR);
             }
@@ -487,6 +540,7 @@ fn paint_tracking_overlays(
         ));
     }
 
+    let mut has_current_candidate = false;
     for sample in &session.tracking.samples {
         let is_current = sample.frame_index == session.displayed_frame;
         if let Some(center) = sample.center_px {
@@ -499,7 +553,19 @@ fn paint_tracking_overlays(
         }
         if is_current {
             if let Some(cand) = sample.candidate_px {
+                has_current_candidate = true;
                 let sc = to_screen(cand);
+                if tool_mode == ToolMode::TrackCenter && auto_snap_assist {
+                    let roi_screen_r = (mivio_core::snap::DEFAULT_SNAP_ROI_RADIUS_PX as f32)
+                        * (draw_rect.width() / fw.max(1) as f32);
+                    if roi_screen_r >= 10.0 {
+                        painter.circle_stroke(
+                            sc,
+                            roi_screen_r,
+                            Stroke::new(1.25_f32, theme::OVERLAY_ROI_CIRCLE),
+                        );
+                    }
+                }
                 painter.circle_stroke(
                     sc,
                     7.0,
@@ -513,12 +579,17 @@ fn paint_tracking_overlays(
                     [Pos2::new(sc.x, sc.y - 10.0), Pos2::new(sc.x, sc.y + 10.0)],
                     Stroke::new(1.0_f32, theme::OVERLAY_TRACK_CANDIDATE),
                 );
+                let snap_label = if is_ja {
+                    "候補 (Enter/クリック)".to_string()
+                } else {
+                    "SNAP (Enter/Click)".to_string()
+                };
                 paint_overlay_badge(
                     painter,
                     Pos2::new(sc.x + 10.0, sc.y - 10.0),
                     egui::Align2::LEFT_BOTTOM,
-                    "SNAP (Enter/Click)".to_string(),
-                    FontId::monospace(11.0),
+                    snap_label,
+                    FontId::proportional(11.0),
                     theme::OVERLAY_TRACK_CANDIDATE,
                 );
             }
@@ -535,6 +606,22 @@ fn paint_tracking_overlays(
                 painter.circle_stroke(st, 4.5, Stroke::new(1.5_f32, theme::OVERLAY_NOSE_TAIL));
             }
         }
+    }
+
+    if tool_mode == ToolMode::TrackCenter && confirmed.is_empty() && !has_current_candidate {
+        let prompt = if is_ja {
+            "物体の中心をクリックして追尾を開始".to_string()
+        } else {
+            "Click object center to start tracking".to_string()
+        };
+        paint_overlay_badge(
+            painter,
+            Pos2::new(draw_rect.center().x, draw_rect.top() + 18.0),
+            egui::Align2::CENTER_TOP,
+            prompt,
+            FontId::proportional(12.0),
+            theme::TEXT_PRIMARY,
+        );
     }
 }
 

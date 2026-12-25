@@ -1,10 +1,13 @@
-use egui::{Align, Frame, Layout, Margin, Pos2, Rect, RichText, Rounding, Sense, Stroke, Vec2};
+use egui::{Align, Frame, Layout, Margin, Pos2, Rect, Rounding, Sense, Stroke, Vec2};
 use mivio_core::index::AnomalyFlag;
 use mivio_core::state::{AppPhase, WorkerAction};
 
 use crate::theme;
 
-use super::{ghost_button, CachedSpanCache, MivioUi, TimelineBucketCache};
+use super::components::{
+    draw_centered_label, studio_button, transport_icon_button, ButtonKind, TransportIcon,
+};
+use super::{CachedSpanCache, MivioUi, TimelineBucketCache};
 
 impl MivioUi {
     pub(super) fn render_bottom_dock(
@@ -181,7 +184,7 @@ impl MivioUi {
             painter.rect_filled(
                 played_rect,
                 Rounding::same(track_radius),
-                theme::ACCENT_PRIMARY,
+                theme::ACCENT_INTERACTIVE,
             );
         }
 
@@ -219,11 +222,17 @@ impl MivioUi {
 
         if let Some(t0) = t0_frame {
             let t0_x = x_for(t0);
-            painter.circle_filled(
-                Pos2::new(t0_x, track_rect.top() - 5.0),
-                3.0,
+            let cy = track_rect.top() - 5.0;
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(t0_x, cy - 3.5),
+                    Pos2::new(t0_x + 3.5, cy),
+                    Pos2::new(t0_x, cy + 3.5),
+                    Pos2::new(t0_x - 3.5, cy),
+                ],
                 theme::ACCENT_T0_MARKER,
-            );
+                Stroke::NONE,
+            ));
         }
 
         if response.dragged() {
@@ -241,8 +250,8 @@ impl MivioUi {
         painter.circle(
             knob_center,
             knob_radius,
-            theme::TEXT_PRIMARY,
-            Stroke::new(2.0_f32, theme::ACCENT_PRIMARY),
+            theme::TEXT_PURE_WHITE,
+            Stroke::new(2.0_f32, theme::BG_CANVAS),
         );
 
         let scrub_pos = if response.clicked() || response.dragged() {
@@ -284,110 +293,180 @@ impl MivioUi {
         let mut open_jump = false;
 
         let compact = ui.ctx().screen_rect().width() < theme::COMPACT_WIDTH_THRESHOLD;
+        let icon_btn_size = Vec2::new(30.0, 28.0);
         ui.allocate_ui_with_layout(
             Vec2::new(ui.available_width(), theme::TRANSPORT_HEIGHT),
             Layout::left_to_right(Align::Center),
             |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing.x = 4.0;
                 if !compact
-                    && ui
-                        .add(ghost_button("|<"))
+                    && transport_icon_button(ui, TransportIcon::SkipStart, false, icon_btn_size)
                         .on_hover_text(self.tr("First frame (Home)", "最初のフレーム (Home)"))
                         .clicked()
                 {
                     jump_target = Some(0);
                 }
                 if !compact
-                    && ui
-                        .add(ghost_button("-10"))
-                        .on_hover_text("Shift+Left")
+                    && transport_icon_button(ui, TransportIcon::StepBack10, false, icon_btn_size)
+                        .on_hover_text(self.tr("-10 frames (Shift+Left)", "-10 フレーム (Shift+←)"))
                         .clicked()
                 {
                     step_delta = Some(-10);
                 }
-                if ui
-                    .add(ghost_button("-1"))
-                    .on_hover_text("Left / ,")
+                if transport_icon_button(ui, TransportIcon::StepBack1, false, icon_btn_size)
+                    .on_hover_text(self.tr("-1 frame (Left / ,)", "-1 フレーム (← / ,)"))
                     .clicked()
                 {
                     step_delta = Some(-1);
                 }
-                let play_label = if is_playing {
-                    self.tr("Pause", "一時停止")
+
+                ui.add_space(2.0);
+                let play_icon = if is_playing {
+                    TransportIcon::Pause
                 } else {
-                    self.tr("Play", "再生")
+                    TransportIcon::Play
                 };
-                let play_btn = egui::Button::new(
-                    RichText::new(play_label)
-                        .strong()
-                        .color(theme::TEXT_ON_ACCENT),
-                )
-                .fill(theme::ACCENT_PRIMARY)
-                .stroke(Stroke::NONE)
-                .rounding(Rounding::same(theme::RADIUS_PILL))
-                .min_size(Vec2::new(78.0, 30.0));
-                if ui.add(play_btn).on_hover_text("Space").clicked() {
+                if transport_icon_button(ui, play_icon, true, Vec2::new(42.0, 30.0))
+                    .on_hover_text(if is_playing {
+                        self.tr("Pause (Space)", "一時停止 (Space)")
+                    } else {
+                        self.tr("Play (Space)", "再生 (Space)")
+                    })
+                    .clicked()
+                {
                     toggle_play = true;
                 }
-                if ui
-                    .add(ghost_button("+1"))
-                    .on_hover_text("Right / .")
+                ui.add_space(2.0);
+
+                if transport_icon_button(ui, TransportIcon::StepFwd1, false, icon_btn_size)
+                    .on_hover_text(self.tr("+1 frame (Right / .)", "+1 フレーム (→ / .)"))
                     .clicked()
                 {
                     step_delta = Some(1);
                 }
                 if !compact
-                    && ui
-                        .add(ghost_button("+10"))
-                        .on_hover_text("Shift+Right")
+                    && transport_icon_button(ui, TransportIcon::StepFwd10, false, icon_btn_size)
+                        .on_hover_text(
+                            self.tr("+10 frames (Shift+Right)", "+10 フレーム (Shift+→)"),
+                        )
                         .clicked()
                 {
                     step_delta = Some(10);
                 }
                 if !compact
-                    && ui
-                        .add(ghost_button(">|"))
+                    && transport_icon_button(ui, TransportIcon::SkipEnd, false, icon_btn_size)
                         .on_hover_text(self.tr("Last frame (End)", "最後のフレーム (End)"))
                         .clicked()
                 {
                     jump_target = Some(total.saturating_sub(1));
                 }
 
-                ui.add_space(6.0);
+                ui.add_space(8.0);
 
-                if ui
-                    .add(ghost_button(self.tr("Set T0", "T0 設定")))
-                    .on_hover_text(self.tr("Mark reference (T)", "基準フレーム設定 (T)"))
-                    .clicked()
+                if studio_button(
+                    ui,
+                    self.tr("Set T0", "T0 設定"),
+                    if has_t0 {
+                        ButtonKind::ActiveToggle
+                    } else {
+                        ButtonKind::Ghost
+                    },
+                    Vec2::new(0.0, 26.0),
+                )
+                .on_hover_text(self.tr("Mark reference (T)", "基準フレーム設定 (T)"))
+                .clicked()
                 {
                     set_t0 = true;
                 }
-                if !compact
-                    && ui
-                        .add_enabled(has_t0, ghost_button(self.tr("Jump T0", "T0 移動")))
-                        .on_hover_text(self.tr("Jump to T0 (Ctrl+T)", "T0 へ移動 (Ctrl+T)"))
-                        .clicked()
-                {
-                    jump_t0 = true;
-                }
-                if !compact
-                    && ui
-                        .add_enabled(has_t0, ghost_button(self.tr("Clear T0", "T0 解除")))
-                        .on_hover_text("Shift+T")
-                        .clicked()
-                {
-                    clear_t0 = true;
+                if !compact && has_t0 {
+                    if studio_button(
+                        ui,
+                        self.tr("Jump T0", "T0 移動"),
+                        ButtonKind::Ghost,
+                        Vec2::new(0.0, 26.0),
+                    )
+                    .on_hover_text(self.tr("Jump to T0 (Ctrl+T)", "T0 へ移動 (Ctrl+T)"))
+                    .clicked()
+                    {
+                        jump_t0 = true;
+                    }
+                    if studio_button(
+                        ui,
+                        self.tr("Clear", "解除"),
+                        ButtonKind::Ghost,
+                        Vec2::new(0.0, 26.0),
+                    )
+                    .on_hover_text("Shift+T")
+                    .clicked()
+                    {
+                        clear_t0 = true;
+                    }
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let max_idx = total.saturating_sub(1);
                     let digits = max_idx.to_string().len().max(1);
-                    let pos_text = format!("#{displayed:0digits$} / {max_idx:0digits$}");
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new(pos_text).monospace())
-                                .min_size(Vec2::new(0.0, 30.0)),
-                        )
+                    let cur_text = format!("#{displayed:0digits$}");
+                    let tot_text = format!(" / {max_idx:0digits$}");
+                    let bold_font =
+                        super::components::resolve_font(ui.ctx(), theme::mono_bold_font_id(13.5));
+                    let reg_font = egui::FontId::new(12.0, egui::FontFamily::Monospace);
+                    let cur_w = ui.fonts(|f| {
+                        f.layout_no_wrap(cur_text.clone(), bold_font.clone(), theme::TEXT_PRIMARY)
+                            .size()
+                            .x
+                    });
+                    let tot_w = ui.fonts(|f| {
+                        f.layout_no_wrap(tot_text.clone(), reg_font.clone(), theme::TEXT_MUTED)
+                            .size()
+                            .x
+                    });
+                    let btn_w = (cur_w + tot_w + 20.0).max(88.0);
+                    let (rect, resp) =
+                        ui.allocate_exact_size(Vec2::new(btn_w, 28.0), Sense::click());
+                    if ui.is_rect_visible(rect) {
+                        let fill = if resp.hovered() {
+                            theme::BG_HOVER
+                        } else {
+                            theme::BG_CONTROL
+                        };
+                        let stroke = if resp.hovered() {
+                            Stroke::new(1.0_f32, theme::BORDER_STRONG)
+                        } else {
+                            Stroke::new(1.0_f32, theme::BORDER_SUBTLE)
+                        };
+                        ui.painter().rect(
+                            rect,
+                            Rounding::same(theme::RADIUS_CONTROL),
+                            fill,
+                            stroke,
+                        );
+                        let cur_rect = Rect::from_min_size(
+                            Pos2::new(rect.left() + 10.0, rect.top()),
+                            Vec2::new(cur_w, rect.height()),
+                        );
+                        let tot_rect = Rect::from_min_size(
+                            Pos2::new(cur_rect.right(), rect.top()),
+                            Vec2::new(tot_w, rect.height()),
+                        );
+                        draw_centered_label(
+                            ui.painter(),
+                            cur_rect,
+                            cur_text,
+                            bold_font,
+                            theme::TEXT_PURE_WHITE,
+                            false,
+                        );
+                        draw_centered_label(
+                            ui.painter(),
+                            tot_rect,
+                            tot_text,
+                            reg_font,
+                            theme::TEXT_MUTED,
+                            false,
+                        );
+                    }
+                    if resp
                         .on_hover_text(
                             self.tr("Jump to frame (G / Ctrl+G)", "フレームへ移動 (G / Ctrl+G)"),
                         )

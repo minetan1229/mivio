@@ -35,16 +35,18 @@ by the licenses below.
   - FFmpeg is a trademark of Fabrice Bellard, originator of the FFmpeg project.
 
 -------------------------------------------------------------------------------
-2. Embedded Fonts (via `eframe` / `epaint_default_fonts` 0.29.1)
+2. Embedded Fonts
 -------------------------------------------------------------------------------
-`mivio.exe` embeds default UI fonts from `epaint_default_fonts`. Full copyright
-notices and license texts are bundled under `licenses/fonts/`:
+`mivio.exe` embeds fixed UI, monospace, and brand fonts. Full copyright notices
+and license texts are bundled under `licenses/fonts/`:
 
-- Ubuntu-Light — Ubuntu Font License 1.0 (`licenses/fonts/UFL.txt`)
-- Hack-Regular — MIT / Bitstream Vera License (`licenses/fonts/Hack-Regular.txt`)
-- NotoEmoji-Regular — SIL Open Font License 1.1 (`licenses/fonts/OFL.txt`)
-- emoji-icon-font — MIT License (`licenses/fonts/emoji-icon-font-mit-license.txt`)
+- BIZ UDPGothic (Regular, Bold) — SIL Open Font License 1.1 (`licenses/fonts/OFL-BIZUDPGothic.txt`)
+- JetBrains Mono (Regular, Bold) — SIL Open Font License 1.1 (`licenses/fonts/OFL-JetBrainsMono.txt`)
 - Rubik-Bold — SIL Open Font License 1.1 (`licenses/OFL-Rubik.txt`)
+- Ubuntu-Light (`epaint_default_fonts`) — Ubuntu Font License 1.0 (`licenses/fonts/UFL.txt`)
+- Hack-Regular (`epaint_default_fonts`) — MIT / Bitstream Vera License (`licenses/fonts/Hack-Regular.txt`)
+- NotoEmoji-Regular (`epaint_default_fonts`) — SIL Open Font License 1.1 (`licenses/fonts/OFL.txt`)
+- emoji-icon-font (`epaint_default_fonts`) — MIT License (`licenses/fonts/emoji-icon-font-mit-license.txt`)
 
 -------------------------------------------------------------------------------
 3. Rust Crate Dependencies (Direct and Transitive)

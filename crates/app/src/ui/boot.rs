@@ -247,15 +247,14 @@ impl MivioUi {
                                 .color(theme::TEXT_SECONDARY),
                         );
                         ui.add_space(16.0);
-                        let btn = egui::Button::new(
-                            RichText::new(self.tr("Open Video (Ctrl+O)", "動画を開く (Ctrl+O)"))
-                                .strong()
-                                .color(theme::TEXT_ON_ACCENT),
+                        if super::components::studio_button(
+                            ui,
+                            self.tr("Open Video (Ctrl+O)", "動画を開く (Ctrl+O)"),
+                            super::components::ButtonKind::Primary,
+                            Vec2::new(200.0, 34.0),
                         )
-                        .fill(theme::ACCENT_PRIMARY)
-                        .stroke(Stroke::NONE)
-                        .rounding(Rounding::same(theme::RADIUS_CONTROL));
-                        if ui.add(btn).clicked() {
+                        .clicked()
+                        {
                             open_clicked = true;
                         }
 
