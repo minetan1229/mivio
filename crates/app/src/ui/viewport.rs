@@ -414,7 +414,7 @@ fn apply_drag_target(
 fn draw_dashed_line(painter: &Painter, a: Pos2, b: Pos2, stroke: Stroke, dash: f32, gap: f32) {
     let delta = b - a;
     let total = delta.length();
-    if total <= 1e-3 {
+    if !total.is_finite() || total <= 1e-3 || dash <= 0.0 || gap < 0.0 {
         return;
     }
     let dir = delta / total;

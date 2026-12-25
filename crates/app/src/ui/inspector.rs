@@ -127,6 +127,7 @@ impl MivioUi {
                     });
             }
             RightPanelTab::Info => {
+                self.calibration_input_focused = false;
                 self.render_video_info_tab(ui, clipboard, dialog, actions);
             }
         }

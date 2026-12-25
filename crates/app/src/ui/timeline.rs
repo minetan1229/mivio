@@ -408,7 +408,8 @@ impl MivioUi {
                     let digits = max_idx.to_string().len().max(1);
                     let cur_text = format!("#{displayed:0digits$}");
                     let tot_text = format!(" / {max_idx:0digits$}");
-                    let bold_font = theme::mono_bold_font_id(13.5);
+                    let bold_font =
+                        super::components::resolve_font(ui.ctx(), theme::mono_bold_font_id(13.5));
                     let reg_font = egui::FontId::new(12.0, egui::FontFamily::Monospace);
                     let cur_w = ui.fonts(|f| {
                         f.layout_no_wrap(cur_text.clone(), bold_font.clone(), theme::TEXT_PRIMARY)
