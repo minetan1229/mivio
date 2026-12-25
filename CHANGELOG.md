@@ -2,6 +2,13 @@
 
 All notable changes to `mivio` are documented in this file.
 
+## [1.2.9] - 2026-12-25
+
+### Changed
+- **Neutral Studio Chrome color system**: Primary interactive CTAs now use high-contrast silver (`#E5E7EB` + `#0E1114` ink, 15.3:1 AAA), reserving emerald (`#34D399`) strictly for confirmed tracking data, fit curves, `OK` status pills, and `T0` diamond markers. Removed emerald hover outline flash and introduced a 4-tier neutral surface elevation (`#0F1115` / `#181A20` / `#20232B` / `#2A2E38`) with WCAG AA `TEXT_MUTED` (`#7E8594`).
+- **Fixed bundled fonts & optical centering**: Embedded static OFL-1.1 `BIZ UDPGothic` (Regular/Bold) and `JetBrains Mono` (Regular/Bold) via `include_bytes!` and built `ui/components.rs` for optical baseline centering, pixel-snapped pills/tabs, studio cards, and vector transport icons.
+- **Layout B workspace & 2D tracking discoverability**: Slimmed the top bar with a centered `Playback` / `2D Track` (`再生` / `2D 追尾`) mode switcher, split the right panel into `2D Tracking` and `Video Info` tabs, added a guided 3-step tracking flow with a prominent `Auto-Snap Tracking (ROI ±40px)` ON/OFF card and Hero KPI readouts (`v0`, `γ0`, `α0`), plus viewport `±40px` ROI search circle, crosshair cursor, and colorblind-safe overlay geometry.
+
 ## [1.2.8] - 2026-12-25
 
 ### Fixed
