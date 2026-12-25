@@ -2,6 +2,11 @@
 
 All notable changes to `mivio` are documented in this file.
 
+## [1.2.10] - 2026-12-25
+
+### Added
+- **Playback speed control**: Added 8 exact rational playback speed presets (`0.1x`, `0.25x`, `0.5x`, `0.75x`, `1x`, `1.5x`, `2x`, `4x`) with mid-playback re-anchoring, a transport-bar speed selector popup (right-click to reset to `1x`), and keyboard shortcuts (`[` slower, `]` faster, `\` reset).
+
 ## [1.2.9] - 2026-12-25
 
 ### Changed
