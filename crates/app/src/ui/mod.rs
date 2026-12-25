@@ -703,19 +703,21 @@ impl MivioUi {
             .frame(
                 Frame::none()
                     .fill(theme::BG_CANVAS)
-                    .inner_margin(Margin::symmetric(12.0, 4.0)),
+                    .inner_margin(Margin::symmetric(12.0, 0.0)),
             )
             .show(ctx, |ui| {
                 let screen_rect = ctx.screen_rect();
-                let bar_rect = ui.max_rect();
+                let divider_y = ui.max_rect().bottom() - 0.5;
                 ui.painter().line_segment(
                     [
-                        egui::Pos2::new(screen_rect.left(), bar_rect.bottom() + 4.0),
-                        egui::Pos2::new(screen_rect.right(), bar_rect.bottom() + 4.0),
+                        egui::Pos2::new(screen_rect.left(), divider_y),
+                        egui::Pos2::new(screen_rect.right(), divider_y),
                     ],
                     Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
                 );
                 ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().button_padding = egui::vec2(8.0, 2.0);
+                ui.spacing_mut().interact_size.y = theme::TOP_BAR_CONTROL_HEIGHT;
                 ui.horizontal_centered(|ui| {
                     titlebar::paint_titlebar_brand(ui);
                     ui.add_space(4.0);
@@ -732,16 +734,16 @@ impl MivioUi {
                         ui.add_space(4.0);
                         let name_max_w = if compact { 150.0 } else { 220.0 };
                         let font_id = egui::TextStyle::Body.resolve(ui.style());
-                        let name_w = ui
-                            .fonts(|f| {
-                                f.layout_no_wrap(
-                                    session.metadata.file_name.clone(),
-                                    font_id,
-                                    theme::TEXT_PRIMARY,
-                                )
-                                .size()
-                                .x
-                            })
+                        let name_w = (ui.fonts(|f| {
+                            f.layout_no_wrap(
+                                session.metadata.file_name.clone(),
+                                font_id,
+                                theme::TEXT_PRIMARY,
+                            )
+                            .size()
+                            .x
+                        }) * 1.08
+                            + 4.0)
                             .min(name_max_w)
                             .max(40.0);
                         ui.allocate_ui_with_layout(
@@ -804,8 +806,20 @@ impl MivioUi {
 
                     if let Some(notice) = &self.state.status_notice {
                         if !compact {
-                            ui.add_space(6.0);
-                            ui.label(RichText::new(notice).small().color(theme::ACCENT_PRIMARY));
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(180.0, ui.available_height()),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(notice)
+                                                .small()
+                                                .color(theme::ACCENT_PRIMARY),
+                                        )
+                                        .truncate(),
+                                    );
+                                },
+                            );
                         }
                     }
 
@@ -813,11 +827,14 @@ impl MivioUi {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if !is_fullscreen {
                             titlebar::render_window_controls(ui, ctx, is_ja);
-                            ui.add_space(6.0);
+                            ui.add_space(4.0);
                         }
 
                         if ui
-                            .add(ghost_button(self.prefs.language.button_label()))
+                            .add(
+                                ghost_button(self.prefs.language.button_label())
+                                    .min_size(Vec2::new(56.0, theme::TOP_BAR_CONTROL_HEIGHT)),
+                            )
                             .on_hover_text(
                                 self.tr("Switch language (EN / 日本語)", "言語切替 (EN / 日本語)"),
                             )
@@ -851,7 +868,8 @@ impl MivioUi {
                                 theme::BG_CONTROL
                             })
                             .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
-                            .rounding(Rounding::same(theme::RADIUS_PILL));
+                            .rounding(Rounding::same(theme::RADIUS_PILL))
+                            .min_size(Vec2::new(0.0, theme::TOP_BAR_CONTROL_HEIGHT));
                             if ui
                                 .add(dbg_btn)
                                 .on_hover_text(self.tr(
@@ -862,7 +880,6 @@ impl MivioUi {
                             {
                                 self.debug_modal_open = !self.debug_modal_open;
                             }
-                            ui.add_space(4.0);
                         }
 
                         if let Some(info) = &self.available_update {
@@ -881,7 +898,8 @@ impl MivioUi {
                             )
                             .fill(theme::ACCENT_TINT)
                             .stroke(Stroke::new(1.0_f32, theme::BORDER_FOCUS))
-                            .rounding(Rounding::same(theme::RADIUS_PILL));
+                            .rounding(Rounding::same(theme::RADIUS_PILL))
+                            .min_size(Vec2::new(0.0, theme::TOP_BAR_CONTROL_HEIGHT));
                             if ui
                                 .add(pill)
                                 .on_hover_text(self.tr(
@@ -893,7 +911,6 @@ impl MivioUi {
                                 self.update_error = None;
                                 self.update_modal_open = true;
                             }
-                            ui.add_space(4.0);
                         }
 
                         let inspector_btn = ui
@@ -918,11 +935,17 @@ impl MivioUi {
 
                         if matches!(self.state.phase, AppPhase::Ready { .. })
                             && ui
-                                .add(ghost_button_rich(
-                                    RichText::new(self.zoom_mode.label_localized(is_ja))
-                                        .monospace()
-                                        .color(theme::TEXT_PRIMARY),
-                                ))
+                                .add(
+                                    ghost_button_rich(if matches!(self.zoom_mode, ZoomMode::Fit) {
+                                        RichText::new(self.zoom_mode.label_localized(is_ja))
+                                            .color(theme::TEXT_PRIMARY)
+                                    } else {
+                                        RichText::new(self.zoom_mode.label_localized(is_ja))
+                                            .monospace()
+                                            .color(theme::TEXT_PRIMARY)
+                                    })
+                                    .min_size(Vec2::new(52.0, theme::TOP_BAR_CONTROL_HEIGHT)),
+                                )
                                 .on_hover_text(self.tr(
                                     "Click to toggle Fit / 100% (F / 1)",
                                     "クリックで 全体 / 100% 切替 (F / 1)",
@@ -995,7 +1018,7 @@ impl MivioUi {
                 ui.separator();
                 ui.add_space(6.0);
 
-                ui.horizontal(|ui| {
+                ui.horizontal_centered(|ui| {
                     ui.label(
                         RichText::new(if is_ja {
                             "アップデート確認 (GitHub Releases)"
@@ -1114,11 +1137,14 @@ impl MivioUi {
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
                         for line in &log_lines {
-                            ui.label(
-                                RichText::new(line)
-                                    .monospace()
-                                    .small()
-                                    .color(theme::TEXT_SECONDARY),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(line)
+                                        .monospace()
+                                        .small()
+                                        .color(theme::TEXT_SECONDARY),
+                                )
+                                .wrap(),
                             );
                         }
                     });
@@ -1286,9 +1312,12 @@ fn render_meta_pill(ui: &mut egui::Ui, text: &str, color: Color32) {
         .fill(theme::BG_CONTROL)
         .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
         .rounding(Rounding::same(theme::RADIUS_PILL))
-        .inner_margin(Margin::symmetric(8.0, 3.0))
+        .inner_margin(Margin::symmetric(7.0, 0.0))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).small().color(color));
+            ui.set_min_height(theme::TOP_BAR_PILL_HEIGHT);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.label(RichText::new(text).small().color(color));
+            });
         });
 }
 

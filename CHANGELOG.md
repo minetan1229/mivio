@@ -2,6 +2,18 @@
 
 All notable changes to `mivio` are documented in this file.
 
+## [1.2.8] - 2026-12-25
+
+### Fixed
+
+- **Windows CJK Font Baseline & Weight Alignment**: Preferred `YuGothR.ttc` before `YuGothM.ttc` and calibrated per-font `egui::FontTweak` (`scale` and `y_offset_factor`) so mixed Japanese + Latin strings share one crisp baseline.
+- **Top Bar, HUD, Timeline & Modal Alignment**: Unified top-bar height (`40px`) and control heights (`24px` buttons, `20px` pills), stabilized `EN`/`日本語` and zoom button widths, applied `Rubik-Bold` brand font to the titlebar wordmark, pixel-snapped and clipped the viewport HUD card with uniform row height, added backing pills to calibration/snap overlays, aligned timeline transport controls and zero-padded the frame counter, and centered modal headers and error card buttons.
+- **Inspector & 2D Tracking Panel Grid Layout**: Replaced ragged inline readouts with aligned 2-column `egui::Grid` key-value tables, unified 2-column and 3-column button grids, fixed the dark-on-dark `Confirm Snap` / `候補を確定` button fill, aligned calibration/floor/direction rows, deduplicated sample row status columns, and localized remaining English strings.
+
+### Added
+
+- **Direct Debug `.exe` Downloads on GitHub Releases**: Published both `mivio-windows-x64-debug-setup.exe` (standalone Windows debug installer launching `mivio-debug.exe`) and raw `mivio-debug.exe` directly as GitHub Release assets with SHA-256 checksums.
+
 ## [1.2.7] - 2026-12-25
 
 ### Fixed

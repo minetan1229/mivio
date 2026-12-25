@@ -70,9 +70,10 @@ pub(super) fn render_boot_titlebar(ctx: &egui::Context, is_ja: bool) {
         .frame(
             Frame::none()
                 .fill(theme::BG_CANVAS)
-                .inner_margin(Margin::symmetric(12.0, 4.0)),
+                .inner_margin(Margin::symmetric(12.0, 0.0)),
         )
         .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
             ui.horizontal_centered(|ui| {
                 paint_titlebar_brand(ui);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -93,12 +94,19 @@ pub(super) fn render_boot_titlebar(ctx: &egui::Context, is_ja: bool) {
 pub(super) fn paint_titlebar_brand(ui: &mut egui::Ui) {
     let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
     paint_mini_cat_icon(ui.painter(), icon_rect);
-    ui.label(
+    let brand_id = theme::brand_font_id(14.0);
+    let has_brand = ui.ctx().fonts(|f| f.families().contains(&brand_id.family));
+    let wordmark = if has_brand {
+        RichText::new("mivio")
+            .font(brand_id)
+            .color(theme::TEXT_PRIMARY)
+    } else {
         RichText::new("mivio")
             .strong()
             .size(14.0)
-            .color(theme::TEXT_PRIMARY),
-    );
+            .color(theme::TEXT_PRIMARY)
+    };
+    ui.label(wordmark);
 }
 
 pub(super) fn handle_drag_response(ctx: &egui::Context, response: &egui::Response) {

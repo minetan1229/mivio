@@ -271,9 +271,14 @@ impl MivioUi {
                                 let name =
                                     path.file_name().and_then(|s| s.to_str()).unwrap_or("video");
                                 if ui
-                                    .add(ghost_button_rich(
-                                        RichText::new(name).small().color(theme::TEXT_SECONDARY),
-                                    ))
+                                    .add(
+                                        ghost_button_rich(
+                                            RichText::new(name)
+                                                .small()
+                                                .color(theme::TEXT_SECONDARY),
+                                        )
+                                        .wrap_mode(egui::TextWrapMode::Truncate),
+                                    )
                                     .on_hover_text(path.display().to_string())
                                     .clicked()
                                 {
@@ -408,22 +413,29 @@ impl MivioUi {
                         ui.label(RichText::new(&message).small().color(theme::TEXT_PRIMARY));
                         if recoverable {
                             ui.add_space(14.0);
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .button(
-                                        self.tr("Open Another (Ctrl+O)", "別の動画を開く (Ctrl+O)"),
-                                    )
-                                    .clicked()
-                                {
-                                    open_clicked = true;
-                                }
-                                if ui
-                                    .button(self.tr("Dismiss (Esc)", "閉じる (Esc)"))
-                                    .clicked()
-                                {
-                                    dismiss_clicked = true;
-                                }
-                            });
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(ui.available_width(), 32.0),
+                                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                                |ui| {
+                                    ui.horizontal_centered(|ui| {
+                                        if ui
+                                            .button(self.tr(
+                                                "Open Another (Ctrl+O)",
+                                                "別の動画を開く (Ctrl+O)",
+                                            ))
+                                            .clicked()
+                                        {
+                                            open_clicked = true;
+                                        }
+                                        if ui
+                                            .button(self.tr("Dismiss (Esc)", "閉じる (Esc)"))
+                                            .clicked()
+                                        {
+                                            dismiss_clicked = true;
+                                        }
+                                    });
+                                },
+                            );
                         }
                     });
                 });

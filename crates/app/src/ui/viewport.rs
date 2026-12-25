@@ -273,7 +273,8 @@ impl MivioUi {
         let font = FontId::monospace(13.0);
         let pad_x = 12.0;
         let pad_y = 8.0;
-        let line_gap = 3.0;
+        let row_h = font.size + 4.0;
+        let line_gap = 2.0;
 
         let galleys: Vec<_> = lines
             .into_iter()
@@ -284,16 +285,19 @@ impl MivioUi {
             .iter()
             .map(|(g, _)| g.size().x)
             .fold(0.0_f32, f32::max);
-        let total_text_h: f32 = galleys.iter().map(|(g, _)| g.size().y).sum::<f32>()
-            + line_gap * galleys.len().saturating_sub(1) as f32;
+        let total_text_h =
+            row_h * galleys.len() as f32 + line_gap * galleys.len().saturating_sub(1) as f32;
 
-        let box_w = (max_text_w + pad_x * 2.0).min(safe_rect.width().max(40.0));
+        let max_box_w = (safe_rect.width() - 16.0).max(40.0);
+        let box_w = (max_text_w + pad_x * 2.0).min(max_box_w);
         let box_h = total_text_h + pad_y * 2.0;
 
-        let hud_rect = Rect::from_min_size(
+        let hud_min = snap_pos(
+            painter,
             Pos2::new(safe_rect.left() + 8.0, safe_rect.top() + 8.0),
-            Vec2::new(box_w, box_h),
         );
+        let hud_size = snap_vec(painter, Vec2::new(box_w, box_h));
+        let hud_rect = Rect::from_min_size(hud_min, hud_size);
         let rounding = Rounding::same(theme::RADIUS_HUD);
         painter.add(theme::hud_shadow().as_shape(hud_rect, rounding));
         painter.rect_filled(hud_rect, rounding, theme::HUD_BACKING);
@@ -303,11 +307,16 @@ impl MivioUi {
             Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
         );
 
+        let hud_painter = painter.with_clip_rect(hud_rect.shrink2(Vec2::new(pad_x * 0.5, 0.0)));
         let mut y = hud_rect.top() + pad_y;
         for (galley, color) in galleys {
-            let h = galley.size().y;
-            painter.galley(Pos2::new(hud_rect.left() + pad_x, y), galley, color);
-            y += h + line_gap;
+            let y_centered = y + ((row_h - galley.size().y) * 0.5).max(0.0);
+            hud_painter.galley(
+                Pos2::new(hud_rect.left() + pad_x, y_centered),
+                galley,
+                color,
+            );
+            y += row_h + line_gap;
         }
     }
 }
@@ -407,7 +416,8 @@ fn paint_tracking_overlays(
             painter.line_segment([s1, s2], Stroke::new(2.0_f32, theme::OVERLAY_CALIBRATION));
             painter.circle_filled(s2, 4.5, theme::OVERLAY_CALIBRATION);
             let mid = Pos2::new((s1.x + s2.x) * 0.5, (s1.y + s2.y) * 0.5 - 10.0);
-            painter.text(
+            paint_overlay_badge(
+                painter,
                 mid,
                 egui::Align2::CENTER_BOTTOM,
                 format!("{:.2} m", session.tracking.calibration_length_m),
@@ -503,10 +513,11 @@ fn paint_tracking_overlays(
                     [Pos2::new(sc.x, sc.y - 10.0), Pos2::new(sc.x, sc.y + 10.0)],
                     Stroke::new(1.0_f32, theme::OVERLAY_TRACK_CANDIDATE),
                 );
-                painter.text(
+                paint_overlay_badge(
+                    painter,
                     Pos2::new(sc.x + 10.0, sc.y - 10.0),
                     egui::Align2::LEFT_BOTTOM,
-                    "SNAP (Enter/Click)",
+                    "SNAP (Enter/Click)".to_string(),
                     FontId::monospace(11.0),
                     theme::OVERLAY_TRACK_CANDIDATE,
                 );
@@ -548,21 +559,61 @@ pub fn pixel_to_screen(pixel: Point2D, draw_rect: Rect, frame_w: u32, frame_h: u
     )
 }
 
-fn paint_compact_notice(painter: &Painter, safe_rect: Rect, notice: &str) {
-    let font = FontId::proportional(11.5);
-    let galley = painter.layout_no_wrap(notice.to_string(), font, theme::ACCENT_PRIMARY);
-    let pad = Vec2::new(10.0, 5.0);
-    let size = Vec2::new(
-        (galley.size().x + pad.x * 2.0).min(safe_rect.width().max(40.0)),
-        galley.size().y + pad.y * 2.0,
+fn paint_overlay_badge(
+    painter: &Painter,
+    anchor: Pos2,
+    align: egui::Align2,
+    text: String,
+    font: FontId,
+    color: egui::Color32,
+) {
+    let galley = painter.layout_no_wrap(text, font, color);
+    let pad = Vec2::new(6.0, 2.0);
+    let size = galley.size() + pad * 2.0;
+    let raw_rect = align.anchor_size(anchor, size);
+    let bounds = painter.clip_rect().shrink(4.0);
+    let clamped_min = Pos2::new(
+        raw_rect
+            .min
+            .x
+            .clamp(bounds.left(), (bounds.right() - size.x).max(bounds.left())),
+        raw_rect
+            .min
+            .y
+            .clamp(bounds.top(), (bounds.bottom() - size.y).max(bounds.top())),
     );
-    let rect = Rect::from_min_size(
-        Pos2::new(safe_rect.left() + 8.0, safe_rect.bottom() - size.y - 8.0),
-        size,
-    );
+    let rect = Rect::from_min_size(snap_pos(painter, clamped_min), snap_vec(painter, size));
     let rounding = Rounding::same(theme::RADIUS_CONTROL);
     painter.rect_filled(rect, rounding, theme::HUD_BACKING);
-    painter.galley(rect.min + pad, galley, theme::ACCENT_PRIMARY);
+    painter.rect_stroke(rect, rounding, Stroke::new(1.0_f32, theme::BORDER_SUBTLE));
+    painter.galley(rect.min + pad, galley, color);
+}
+
+fn paint_compact_notice(painter: &Painter, safe_rect: Rect, notice: &str) {
+    let font = FontId::proportional(11.5);
+    let pad = Vec2::new(10.0, 5.0);
+    let max_w = (safe_rect.width() - 16.0).max(40.0);
+    let galley = painter.layout(
+        notice.to_string(),
+        font,
+        theme::ACCENT_PRIMARY,
+        (max_w - pad.x * 2.0).max(20.0),
+    );
+    let size = Vec2::new(
+        (galley.size().x + pad.x * 2.0).min(max_w),
+        galley.size().y + pad.y * 2.0,
+    );
+    let min = snap_pos(
+        painter,
+        Pos2::new(safe_rect.left() + 8.0, safe_rect.bottom() - size.y - 8.0),
+    );
+    let rect = Rect::from_min_size(min, snap_vec(painter, size));
+    let rounding = Rounding::same(theme::RADIUS_CONTROL);
+    painter.rect_filled(rect, rounding, theme::HUD_BACKING);
+    painter.rect_stroke(rect, rounding, Stroke::new(1.0_f32, theme::BORDER_SUBTLE));
+    painter
+        .with_clip_rect(rect)
+        .galley(rect.min + pad, galley, theme::ACCENT_PRIMARY);
 }
 
 pub fn compute_fit_scale(
@@ -621,4 +672,14 @@ pub fn compute_video_draw_size(
             Vec2::new(draw_h * dar_ratio, draw_h)
         }
     }
+}
+
+fn snap_pos(painter: &Painter, pos: Pos2) -> Pos2 {
+    let ppp = painter.ctx().pixels_per_point().max(1.0);
+    Pos2::new((pos.x * ppp).round() / ppp, (pos.y * ppp).round() / ppp)
+}
+
+fn snap_vec(painter: &Painter, vec: Vec2) -> Vec2 {
+    let ppp = painter.ctx().pixels_per_point().max(1.0);
+    Vec2::new((vec.x * ppp).round() / ppp, (vec.y * ppp).round() / ppp)
 }

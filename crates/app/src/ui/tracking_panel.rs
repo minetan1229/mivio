@@ -1,4 +1,4 @@
-use egui::{RichText, Rounding, Stroke};
+use egui::{Align, Layout, RichText, Rounding, Stroke, Vec2};
 use mivio_core::cfr_quality::{evaluate_cfr_quality, DEFAULT_CFR_TOLERANCE_US};
 use mivio_core::kinematics::{solve_kinematics, KinematicsResult};
 use mivio_core::ports::FileDialogPort;
@@ -7,6 +7,7 @@ use mivio_core::tracking::FlightDirection;
 
 use crate::theme;
 
+use super::inspector::{kv_row, kv_row_colored, section_header};
 use super::{toggle_button, MivioUi, ToolMode};
 
 impl MivioUi {
@@ -73,246 +74,329 @@ impl MivioUi {
         let displayed_frame = session.displayed_frame;
 
         let is_ja = self.prefs.language.is_ja();
-        ui.add_space(14.0);
-        ui.label(
-            RichText::new(if is_ja {
+        let content_w = ui.available_width().max(160.0);
+        section_header(
+            ui,
+            if is_ja {
                 "2D トラッキング (60fps)"
             } else {
                 "2D Tracking (60fps)"
-            })
-            .small()
-            .strong()
-            .color(theme::TEXT_MUTED),
+            },
+            true,
         );
-        ui.add_space(4.0);
 
         let cfr_summary = if cfr_full.cfr_valid {
             let fps_txt = cfr_full
                 .nominal_fps
                 .map(|f| format!("{f:.2} fps"))
                 .unwrap_or_else(|| "--".to_string());
-            (format!("CFR ±1ms: OK ({fps_txt})"), theme::ACCENT_PRIMARY)
+            (format!("OK ({fps_txt})"), theme::ACCENT_PRIMARY)
         } else {
             (
-                format!(
-                    "CFR ±1ms WARN: {} frame(s)",
-                    cfr_full.pts_anomaly_frames.len()
-                ),
+                if is_ja {
+                    format!("警告: 異常 {} フレーム", cfr_full.pts_anomaly_frames.len())
+                } else {
+                    format!("WARN: {} frame(s)", cfr_full.pts_anomaly_frames.len())
+                },
                 theme::STATUS_WARN,
             )
         };
-        ui.label(
-            RichText::new(cfr_summary.0)
-                .monospace()
-                .small()
-                .color(cfr_summary.1),
-        );
-
-        if let Some(ref cr) = cfr_range {
-            if !cr.cfr_valid {
-                ui.label(
-                    RichText::new(format!(
-                        "Tracked span WARN: {} anomaly frame(s)",
-                        cr.pts_anomaly_frames.len()
-                    ))
-                    .monospace()
-                    .small()
-                    .color(theme::STATUS_WARN),
-                );
-            }
-        }
-
-        if non_square_sar {
-            ui.label(
-                RichText::new("SAR != 1:1 (X scaled by SAR)")
-                    .small()
-                    .color(theme::STATUS_WARN),
-            );
-        }
-
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            for (mode, en, ja) in [
-                (ToolMode::Inspect, "Inspect", "閲覧"),
-                (ToolMode::Calibrate, "Calibrate", "縮尺校正"),
-                (ToolMode::FloorLine, "Floor", "床基準線"),
-                (ToolMode::TrackCenter, "Center", "中心追跡"),
-                (ToolMode::TrackNoseTail, "Nose/Tail", "機首/尾部"),
-            ] {
-                let label = if is_ja { ja } else { en };
-                if ui
-                    .add(toggle_button(label, self.tool_mode == mode))
-                    .clicked()
-                {
-                    self.tool_mode = mode;
-                    self.drag_target = None;
-                }
-            }
-        });
-
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(if is_ja { "基準長 (m):" } else { "Ref (m):" })
-                    .small()
-                    .color(theme::TEXT_SECONDARY),
-            );
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut self.calibration_length_input).desired_width(64.0),
-            );
-            self.calibration_input_focused = resp.has_focus();
-            if resp.changed() {
-                if let Ok(val) = self.calibration_length_input.trim().parse::<f64>() {
-                    if val.is_finite() && val > 0.0 {
-                        new_cal_len = Some(val);
+        egui::Grid::new("mivio_tracking_status_grid")
+            .num_columns(2)
+            .spacing([8.0, 4.0])
+            .min_col_width(72.0)
+            .show(ui, |ui| {
+                kv_row_colored(ui, "CFR ±1ms", &cfr_summary.0, cfr_summary.1);
+                if let Some(ref cr) = cfr_range {
+                    if !cr.cfr_valid {
+                        let span_txt = if is_ja {
+                            format!("異常 {} フレーム", cr.pts_anomaly_frames.len())
+                        } else {
+                            format!("{} anomaly frame(s)", cr.pts_anomaly_frames.len())
+                        };
+                        kv_row_colored(
+                            ui,
+                            if is_ja {
+                                "計測区間"
+                            } else {
+                                "Tracked span"
+                            },
+                            &span_txt,
+                            theme::STATUS_WARN,
+                        );
                     }
                 }
-            }
-            if ui
-                .small_button(if is_ja {
-                    "校正クリア"
-                } else {
-                    "Clear Cal"
-                })
-                .clicked()
-            {
-                do_clear_cal = true;
-            }
-        });
-
-        let scale_text = match scale {
-            Some(s) => {
-                if is_ja {
-                    format!("縮尺: {s:.2} px/m")
-                } else {
-                    format!("Scale: {s:.2} px/m")
+                if non_square_sar {
+                    kv_row_colored(
+                        ui,
+                        "SAR",
+                        if is_ja {
+                            "非正方 (X補正)"
+                        } else {
+                            "!= 1:1 (X scaled)"
+                        },
+                        theme::STATUS_WARN,
+                    );
                 }
-            }
-            None => if is_ja {
-                "縮尺: 縮尺校正モードで2点クリック"
-            } else {
-                "Scale: click 2 points in Calibrate mode"
-            }
-            .to_string(),
-        };
-        ui.label(
-            RichText::new(scale_text)
-                .monospace()
-                .small()
-                .color(theme::TEXT_SECONDARY),
+                match scale {
+                    Some(s) => kv_row(
+                        ui,
+                        if is_ja { "縮尺" } else { "Scale" },
+                        &format!("{s:.2} px/m"),
+                    ),
+                    None => {
+                        ui.label(
+                            RichText::new(if is_ja { "縮尺" } else { "Scale" })
+                                .small()
+                                .color(theme::TEXT_SECONDARY),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(if is_ja {
+                                    "2点クリックで校正"
+                                } else {
+                                    "Click 2 pts in Calibrate"
+                                })
+                                .small()
+                                .color(theme::TEXT_MUTED),
+                            );
+                        });
+                        ui.end_row();
+                    }
+                }
+            });
+
+        ui.add_space(6.0);
+        let col_w = ((content_w - 12.0) / 3.0).max(60.0);
+        let modes = [
+            (ToolMode::Inspect, "Inspect", "閲覧"),
+            (ToolMode::Calibrate, "Calibrate", "縮尺校正"),
+            (ToolMode::FloorLine, "Floor", "床基準線"),
+            (ToolMode::TrackCenter, "Center", "中心追跡"),
+            (ToolMode::TrackNoseTail, "Nose/Tail", "機首/尾部"),
+        ];
+        egui::Grid::new("mivio_tool_modes_grid")
+            .num_columns(3)
+            .spacing([6.0, 6.0])
+            .show(ui, |ui| {
+                for (i, (mode, en, ja)) in modes.iter().enumerate() {
+                    let label = if is_ja { *ja } else { *en };
+                    if ui
+                        .add_sized([col_w, 28.0], toggle_button(label, self.tool_mode == *mode))
+                        .clicked()
+                    {
+                        self.tool_mode = *mode;
+                        self.drag_target = None;
+                    }
+                    if i == 2 {
+                        ui.end_row();
+                    }
+                }
+                ui.end_row();
+            });
+
+        ui.add_space(6.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(content_w, 28.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.label(
+                    RichText::new(if is_ja { "基準長 (m)" } else { "Ref (m)" })
+                        .small()
+                        .color(theme::TEXT_SECONDARY),
+                );
+                let resp = ui.add_sized(
+                    [68.0, 26.0],
+                    egui::TextEdit::singleline(&mut self.calibration_length_input)
+                        .vertical_align(Align::Center),
+                );
+                self.calibration_input_focused = resp.has_focus();
+                if resp.changed() {
+                    if let Ok(val) = self.calibration_length_input.trim().parse::<f64>() {
+                        if val.is_finite() && val > 0.0 {
+                            new_cal_len = Some(val);
+                        }
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add_sized(
+                            [0.0, 26.0],
+                            egui::Button::new(if is_ja {
+                                "校正クリア"
+                            } else {
+                                "Clear Cal"
+                            }),
+                        )
+                        .clicked()
+                    {
+                        do_clear_cal = true;
+                    }
+                });
+            },
+        );
+
+        ui.allocate_ui_with_layout(
+            Vec2::new(content_w, 28.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                let mut horiz = floor_horizontal;
+                if ui
+                    .checkbox(&mut horiz, if is_ja { "水平床線" } else { "Horiz floor" })
+                    .changed()
+                {
+                    toggle_floor_horiz = Some(horiz);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add_sized(
+                            [0.0, 26.0],
+                            egui::Button::new(if is_ja {
+                                "床線クリア"
+                            } else {
+                                "Clear Floor"
+                            }),
+                        )
+                        .clicked()
+                    {
+                        do_clear_floor = true;
+                    }
+                });
+            },
+        );
+
+        ui.allocate_ui_with_layout(
+            Vec2::new(content_w, 28.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.checkbox(
+                    &mut self.auto_snap_assist,
+                    if is_ja {
+                        "自動スナップ補助"
+                    } else {
+                        "ROI snap assist"
+                    },
+                );
+                if current_has_candidate {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let confirm_btn = egui::Button::new(
+                            RichText::new(if is_ja {
+                                "候補を確定"
+                            } else {
+                                "Confirm Snap"
+                            })
+                            .strong()
+                            .color(theme::TEXT_ON_ACCENT),
+                        )
+                        .fill(theme::ACCENT_PRIMARY)
+                        .stroke(Stroke::NONE)
+                        .rounding(Rounding::same(theme::RADIUS_CONTROL));
+                        if ui.add_sized([0.0, 26.0], confirm_btn).clicked() {
+                            do_confirm_snap = true;
+                        }
+                    });
+                }
+            },
+        );
+
+        ui.allocate_ui_with_layout(
+            Vec2::new(content_w, 28.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.label(
+                    RichText::new(if is_ja { "進行方向" } else { "Direction" })
+                        .small()
+                        .color(theme::TEXT_SECONDARY),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    for (dir, label) in [
+                        (FlightDirection::RightToLeft, "R→L"),
+                        (FlightDirection::LeftToRight, "L→R"),
+                        (FlightDirection::Auto, if is_ja { "自動" } else { "Auto" }),
+                    ] {
+                        if ui
+                            .add_sized([48.0, 26.0], toggle_button(label, dir_override == dir))
+                            .clicked()
+                        {
+                            new_dir_override = Some(dir);
+                        }
+                    }
+                });
+            },
         );
 
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let mut horiz = floor_horizontal;
-            if ui
-                .checkbox(&mut horiz, if is_ja { "水平床線" } else { "Horiz floor" })
-                .changed()
-            {
-                toggle_floor_horiz = Some(horiz);
-            }
-            if ui
-                .small_button(if is_ja {
-                    "床線クリア"
-                } else {
-                    "Clear Floor"
-                })
-                .clicked()
-            {
-                do_clear_floor = true;
-            }
-        });
-
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.checkbox(
-                &mut self.auto_snap_assist,
-                if is_ja {
-                    "自動スナップ補助"
-                } else {
-                    "ROI snap assist"
-                },
-            );
-            if current_has_candidate
-                && ui
-                    .button(
-                        RichText::new(if is_ja {
-                            "候補を確定"
-                        } else {
-                            "Confirm Snap"
-                        })
-                        .color(theme::TEXT_ON_ACCENT),
-                    )
-                    .clicked()
-            {
-                do_confirm_snap = true;
-            }
-        });
-
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(if is_ja { "進行方向:" } else { "Dir:" })
+        ui.allocate_ui_with_layout(
+            Vec2::new(content_w, 26.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.label(
+                    RichText::new(if is_ja {
+                        format!("計測点: {}点 (推奨4〜6)", confirmed.len())
+                    } else {
+                        format!("Points: {} confirmed (4-6)", confirmed.len())
+                    })
                     .small()
                     .color(theme::TEXT_SECONDARY),
-            );
-            for (dir, label) in [
-                (FlightDirection::Auto, if is_ja { "自動" } else { "Auto" }),
-                (FlightDirection::LeftToRight, "L->R"),
-                (FlightDirection::RightToLeft, "R->L"),
-            ] {
-                if ui.add(toggle_button(label, dir_override == dir)).clicked() {
-                    new_dir_override = Some(dir);
+                );
+                if !sample_rows.is_empty() {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add_sized(
+                                [0.0, 24.0],
+                                egui::Button::new(if is_ja { "全消去" } else { "Clear" }),
+                            )
+                            .clicked()
+                        {
+                            do_clear_points = true;
+                        }
+                    });
                 }
-            }
-        });
+            },
+        );
 
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(if is_ja {
-                    format!("計測点: {} 点確定 (推奨 4〜6 点)", confirmed.len())
-                } else {
-                    format!("Points: {} confirmed (target 4-6)", confirmed.len())
-                })
-                .small()
-                .color(theme::TEXT_SECONDARY),
-            );
-            if !sample_rows.is_empty()
-                && ui
-                    .small_button(if is_ja { "全消去" } else { "Clear" })
-                    .clicked()
-            {
-                do_clear_points = true;
-            }
-        });
-
-        for (idx, is_confirmed, has_cand, has_nt) in sample_rows {
-            ui.horizontal(|ui| {
-                let marker = if idx == displayed_frame { ">" } else { " " };
-                let status = if is_confirmed {
-                    "OK"
-                } else if has_cand {
-                    "SNAP"
-                } else {
-                    ".."
-                };
-                let nt = if has_nt { " NT" } else { "" };
-                let color = if is_confirmed {
-                    theme::ACCENT_PRIMARY
-                } else {
-                    theme::STATUS_WARN
-                };
-                if ui
-                    .small_button(format!("{marker}#{idx} [{status}{nt}]"))
-                    .clicked()
-                {
-                    jump_target = Some(idx);
-                }
-                ui.label(RichText::new(status).monospace().small().color(color));
-                if ui.small_button("x").clicked() {
-                    remove_idx = Some(idx);
-                }
-            });
+        if !sample_rows.is_empty() {
+            egui::Grid::new("mivio_sample_rows_grid")
+                .num_columns(4)
+                .spacing([6.0, 4.0])
+                .show(ui, |ui| {
+                    for (idx, is_confirmed, has_cand, has_nt) in sample_rows {
+                        let marker = if idx == displayed_frame { "▸" } else { " " };
+                        if ui
+                            .add_sized(
+                                [74.0, 24.0],
+                                egui::Button::new(
+                                    RichText::new(format!("{marker} #{idx}"))
+                                        .monospace()
+                                        .small(),
+                                ),
+                            )
+                            .clicked()
+                        {
+                            jump_target = Some(idx);
+                        }
+                        let (status, color) = if is_confirmed {
+                            ("OK", theme::ACCENT_PRIMARY)
+                        } else if has_cand {
+                            ("SNAP", theme::STATUS_WARN)
+                        } else {
+                            ("..", theme::TEXT_MUTED)
+                        };
+                        ui.label(RichText::new(status).monospace().small().color(color));
+                        ui.label(
+                            RichText::new(if has_nt { "NT" } else { "" })
+                                .monospace()
+                                .small()
+                                .color(theme::TEXT_SECONDARY),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.add_sized([24.0, 24.0], egui::Button::new("×")).clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
         }
 
         ui.add_space(6.0);
@@ -331,7 +415,7 @@ impl MivioUi {
         .fill(theme::ACCENT_PRIMARY)
         .stroke(Stroke::NONE)
         .rounding(Rounding::same(theme::RADIUS_CONTROL));
-        if ui.add(export_btn).clicked() {
+        if ui.add_sized([content_w, 32.0], export_btn).clicked() {
             do_export_json = true;
         }
 
@@ -363,10 +447,14 @@ impl MivioUi {
             }
             if do_confirm_snap && session.tracking.confirm_candidate(session.displayed_frame) {
                 self.last_confirmed_frame_for_snap = session.current_frame.clone();
-                self.state.status_notice = Some(format!(
-                    "Confirmed center at frame #{}",
-                    session.displayed_frame
-                ));
+                self.state.status_notice = Some(if is_ja {
+                    format!(
+                        "フレーム #{} の中心点を確定しました",
+                        session.displayed_frame
+                    )
+                } else {
+                    format!("Confirmed center at frame #{}", session.displayed_frame)
+                });
             }
         }
 
@@ -389,44 +477,35 @@ fn render_kinematics_readout(
 ) {
     match kin_res {
         Some(Ok(k)) => {
-            ui.label(
-                RichText::new(format!("v0: {:.3} m/s ({})", k.v0_mps, k.flight_direction))
-                    .monospace()
-                    .color(theme::TEXT_PRIMARY),
-            );
-            ui.label(
-                RichText::new(format!("gamma0: {:+.2} deg", k.gamma0_deg))
-                    .monospace()
-                    .color(theme::TEXT_SECONDARY),
-            );
             let theta_str = k
                 .theta0_deg
-                .map(|v| format!("{v:+.2} deg"))
+                .map(|v| format!("{v:+.2}°"))
                 .unwrap_or_else(|| "--".to_string());
             let alpha_str = k
                 .alpha0_deg
-                .map(|v| format!("{v:+.2} deg"))
+                .map(|v| format!("{v:+.2}°"))
                 .unwrap_or_else(|| "--".to_string());
-            ui.label(
-                RichText::new(format!("theta0: {theta_str}  alpha0: {alpha_str}"))
-                    .monospace()
-                    .small()
-                    .color(theme::TEXT_SECONDARY),
-            );
             let h0_str = k
                 .h0_m
                 .map(|v| format!("{v:.3} m"))
                 .unwrap_or_else(|| "--".to_string());
-            ui.label(
-                RichText::new(format!(
-                    "h0: {h0_str}  ay: {:+.2} m/s^2  rms: {:.2} px",
-                    k.ay_mps2, k.fit_residual_px
-                ))
-                .monospace()
-                .small()
-                .color(theme::TEXT_SECONDARY),
-            );
+            egui::Grid::new("mivio_kinematics_grid")
+                .num_columns(2)
+                .spacing([8.0, 4.0])
+                .min_col_width(72.0)
+                .show(ui, |ui| {
+                    kv_row(
+                        ui,
+                        "v0",
+                        &format!("{:.3} m/s ({})", k.v0_mps, k.flight_direction),
+                    );
+                    kv_row(ui, "gamma0", &format!("{:+.2}°", k.gamma0_deg));
+                    kv_row(ui, "theta0 / alpha0", &format!("{theta_str} / {alpha_str}"));
+                    kv_row(ui, "h0 / ay", &format!("{h0_str} · {:+.2} m/s²", k.ay_mps2));
+                    kv_row(ui, "RMS", &format!("{:.2} px", k.fit_residual_px));
+                });
             if k.low_dof_warning {
+                ui.add_space(4.0);
                 ui.label(
                     RichText::new(if is_ja {
                         "注意: 4点では自由度が低いため 5〜6 点の確定を推奨"

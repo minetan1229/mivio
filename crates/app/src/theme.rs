@@ -45,7 +45,9 @@ pub const RADIUS_HUD: f32 = 10.0;
 pub const RADIUS_CONTROL: f32 = 8.0;
 pub const RADIUS_PILL: f32 = 18.0;
 
-pub const TOP_BAR_HEIGHT: f32 = 38.0;
+pub const TOP_BAR_HEIGHT: f32 = 40.0;
+pub const TOP_BAR_CONTROL_HEIGHT: f32 = 24.0;
+pub const TOP_BAR_PILL_HEIGHT: f32 = 20.0;
 pub const TIMELINE_HEIGHT: f32 = 36.0;
 pub const TRANSPORT_HEIGHT: f32 = 40.0;
 pub const DOCK_OUTER_MARGIN: f32 = 10.0;
@@ -186,6 +188,35 @@ pub fn brand_font_id(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(Arc::from("brand")))
 }
 
+fn cjk_font_tweak(name: &str) -> egui::FontTweak {
+    match name {
+        "cjk_yugothic_r" | "cjk_yugothic_m" => egui::FontTweak {
+            scale: 0.96,
+            y_offset_factor: -0.06,
+            y_offset: 0.0,
+            baseline_offset_factor: 0.0,
+        },
+        "cjk_meiryo" => egui::FontTweak {
+            scale: 0.92,
+            y_offset_factor: -0.04,
+            y_offset: 0.0,
+            baseline_offset_factor: 0.0,
+        },
+        "cjk_msgothic" => egui::FontTweak {
+            scale: 0.96,
+            y_offset_factor: -0.02,
+            y_offset: 0.0,
+            baseline_offset_factor: 0.0,
+        },
+        _ => egui::FontTweak {
+            scale: 0.95,
+            y_offset_factor: -0.04,
+            y_offset: 0.0,
+            baseline_offset_factor: 0.0,
+        },
+    }
+}
+
 fn build_font_definitions(extra: Option<(String, Vec<u8>)>) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
@@ -197,9 +228,9 @@ fn build_font_definitions(extra: Option<(String, Vec<u8>)>) -> egui::FontDefinit
         vec![BRAND_FONT_NAME.to_string()],
     );
     if let Some((name, bytes)) = extra {
-        fonts
-            .font_data
-            .insert(name.clone(), egui::FontData::from_owned(bytes));
+        let mut data = egui::FontData::from_owned(bytes);
+        data.tweak = cjk_font_tweak(&name);
+        fonts.font_data.insert(name.clone(), data);
         if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
             list.push(name.clone());
         }

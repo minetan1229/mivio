@@ -224,8 +224,8 @@ pub fn save_frame_png(path: &Path, frame: &DecodedFrame) -> Result<(), String> {
 pub fn load_system_cjk_font() -> Option<(String, Vec<u8>)> {
     let candidates: &[(&str, &str)] = if cfg!(target_os = "windows") {
         &[
-            ("cjk_yugothic_m", r"C:\Windows\Fonts\YuGothM.ttc"),
             ("cjk_yugothic_r", r"C:\Windows\Fonts\YuGothR.ttc"),
+            ("cjk_yugothic_m", r"C:\Windows\Fonts\YuGothM.ttc"),
             ("cjk_meiryo", r"C:\Windows\Fonts\meiryo.ttc"),
             ("cjk_msgothic", r"C:\Windows\Fonts\msgothic.ttc"),
         ]

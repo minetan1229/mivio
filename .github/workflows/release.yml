@@ -118,6 +118,8 @@ jobs:
             "## Windows Downloads"
             ""
             "- **Installer**: ``mivio-windows-x64-setup.exe`` (recommended; installs ``mivio.exe``, console-attached ``mivio-debug.exe``, FFmpeg LGPL v3.0 DLLs, and all license notices; no VC++ Redistributable required)"
+            "- **Debug Installer**: ``mivio-windows-x64-debug-setup.exe`` (installs and launches console-attached ``mivio-debug.exe`` with live update/TLS/FFmpeg diagnostics)"
+            "- **Debug Binary**: ``mivio-debug.exe`` (raw console-attached debug executable; place next to ``mivio.exe`` and the bundled FFmpeg DLLs)"
             "- **Portable ZIP**: ``mivio-windows-x64.zip`` (extract all files into one folder and run ``mivio.exe`` or ``mivio-debug.exe``; no VC++ Redistributable required)"
             "- **Checksums**: ``SHA256SUMS.txt``"
             ""
@@ -130,8 +132,8 @@ jobs:
 
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag "dist\mivio-windows-x64-setup.exe" "dist\mivio-windows-x64.zip" "dist\$ffmpegSrcName" "dist\SHA256SUMS.txt" --clobber
+            gh release upload $tag "dist\mivio-windows-x64-setup.exe" "dist\mivio-windows-x64-debug-setup.exe" "dist\mivio-debug.exe" "dist\mivio-windows-x64.zip" "dist\$ffmpegSrcName" "dist\SHA256SUMS.txt" --clobber
             gh release edit $tag --notes-file $notesFile
           } else {
-            gh release create $tag "dist\mivio-windows-x64-setup.exe" "dist\mivio-windows-x64.zip" "dist\$ffmpegSrcName" "dist\SHA256SUMS.txt" --title "mivio $tag" --notes-file $notesFile --generate-notes
+            gh release create $tag "dist\mivio-windows-x64-setup.exe" "dist\mivio-windows-x64-debug-setup.exe" "dist\mivio-debug.exe" "dist\mivio-windows-x64.zip" "dist\$ffmpegSrcName" "dist\SHA256SUMS.txt" --title "mivio $tag" --notes-file $notesFile --generate-notes
           }

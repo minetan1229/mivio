@@ -220,7 +220,7 @@ impl MivioUi {
         if let Some(t0) = t0_frame {
             let t0_x = x_for(t0);
             painter.circle_filled(
-                Pos2::new(t0_x, track_rect.bottom() + 5.0),
+                Pos2::new(t0_x, track_rect.top() - 5.0),
                 3.0,
                 theme::ACCENT_T0_MARKER,
             );
@@ -284,109 +284,120 @@ impl MivioUi {
         let mut open_jump = false;
 
         let compact = ui.ctx().screen_rect().width() < theme::COMPACT_WIDTH_THRESHOLD;
-        ui.horizontal_centered(|ui| {
-            if !compact
-                && ui
-                    .add(ghost_button("|<"))
-                    .on_hover_text(self.tr("First frame (Home)", "最初のフレーム (Home)"))
-                    .clicked()
-            {
-                jump_target = Some(0);
-            }
-            if !compact
-                && ui
-                    .add(ghost_button("-10"))
-                    .on_hover_text("Shift+Left")
-                    .clicked()
-            {
-                step_delta = Some(-10);
-            }
-            if ui
-                .add(ghost_button("-1"))
-                .on_hover_text("Left / ,")
-                .clicked()
-            {
-                step_delta = Some(-1);
-            }
-            let play_label = if is_playing {
-                self.tr("Pause", "一時停止")
-            } else {
-                self.tr("Play", "再生")
-            };
-            let play_btn = egui::Button::new(
-                RichText::new(play_label)
-                    .strong()
-                    .color(theme::TEXT_ON_ACCENT),
-            )
-            .fill(theme::ACCENT_PRIMARY)
-            .stroke(Stroke::NONE)
-            .rounding(Rounding::same(theme::RADIUS_PILL));
-            if ui.add(play_btn).on_hover_text("Space").clicked() {
-                toggle_play = true;
-            }
-            if ui
-                .add(ghost_button("+1"))
-                .on_hover_text("Right / .")
-                .clicked()
-            {
-                step_delta = Some(1);
-            }
-            if !compact
-                && ui
-                    .add(ghost_button("+10"))
-                    .on_hover_text("Shift+Right")
-                    .clicked()
-            {
-                step_delta = Some(10);
-            }
-            if !compact
-                && ui
-                    .add(ghost_button(">|"))
-                    .on_hover_text(self.tr("Last frame (End)", "最後のフレーム (End)"))
-                    .clicked()
-            {
-                jump_target = Some(total.saturating_sub(1));
-            }
-
-            ui.add_space(6.0);
-
-            if ui
-                .add(ghost_button(self.tr("Set T0", "T0 設定")))
-                .on_hover_text(self.tr("Mark reference (T)", "基準フレーム設定 (T)"))
-                .clicked()
-            {
-                set_t0 = true;
-            }
-            if !compact
-                && ui
-                    .add_enabled(has_t0, ghost_button(self.tr("Jump T0", "T0 移動")))
-                    .on_hover_text(self.tr("Jump to T0 (Ctrl+T)", "T0 へ移動 (Ctrl+T)"))
-                    .clicked()
-            {
-                jump_t0 = true;
-            }
-            if !compact
-                && ui
-                    .add_enabled(has_t0, ghost_button(self.tr("Clear T0", "T0 解除")))
-                    .on_hover_text("Shift+T")
-                    .clicked()
-            {
-                clear_t0 = true;
-            }
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let pos_text = format!("#{displayed} / {}", total.saturating_sub(1));
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), theme::TRANSPORT_HEIGHT),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if !compact
+                    && ui
+                        .add(ghost_button("|<"))
+                        .on_hover_text(self.tr("First frame (Home)", "最初のフレーム (Home)"))
+                        .clicked()
+                {
+                    jump_target = Some(0);
+                }
+                if !compact
+                    && ui
+                        .add(ghost_button("-10"))
+                        .on_hover_text("Shift+Left")
+                        .clicked()
+                {
+                    step_delta = Some(-10);
+                }
                 if ui
-                    .button(RichText::new(pos_text).monospace())
-                    .on_hover_text(
-                        self.tr("Jump to frame (G / Ctrl+G)", "フレームへ移動 (G / Ctrl+G)"),
-                    )
+                    .add(ghost_button("-1"))
+                    .on_hover_text("Left / ,")
                     .clicked()
                 {
-                    open_jump = true;
+                    step_delta = Some(-1);
                 }
-            });
-        });
+                let play_label = if is_playing {
+                    self.tr("Pause", "一時停止")
+                } else {
+                    self.tr("Play", "再生")
+                };
+                let play_btn = egui::Button::new(
+                    RichText::new(play_label)
+                        .strong()
+                        .color(theme::TEXT_ON_ACCENT),
+                )
+                .fill(theme::ACCENT_PRIMARY)
+                .stroke(Stroke::NONE)
+                .rounding(Rounding::same(theme::RADIUS_PILL))
+                .min_size(Vec2::new(78.0, 30.0));
+                if ui.add(play_btn).on_hover_text("Space").clicked() {
+                    toggle_play = true;
+                }
+                if ui
+                    .add(ghost_button("+1"))
+                    .on_hover_text("Right / .")
+                    .clicked()
+                {
+                    step_delta = Some(1);
+                }
+                if !compact
+                    && ui
+                        .add(ghost_button("+10"))
+                        .on_hover_text("Shift+Right")
+                        .clicked()
+                {
+                    step_delta = Some(10);
+                }
+                if !compact
+                    && ui
+                        .add(ghost_button(">|"))
+                        .on_hover_text(self.tr("Last frame (End)", "最後のフレーム (End)"))
+                        .clicked()
+                {
+                    jump_target = Some(total.saturating_sub(1));
+                }
+
+                ui.add_space(6.0);
+
+                if ui
+                    .add(ghost_button(self.tr("Set T0", "T0 設定")))
+                    .on_hover_text(self.tr("Mark reference (T)", "基準フレーム設定 (T)"))
+                    .clicked()
+                {
+                    set_t0 = true;
+                }
+                if !compact
+                    && ui
+                        .add_enabled(has_t0, ghost_button(self.tr("Jump T0", "T0 移動")))
+                        .on_hover_text(self.tr("Jump to T0 (Ctrl+T)", "T0 へ移動 (Ctrl+T)"))
+                        .clicked()
+                {
+                    jump_t0 = true;
+                }
+                if !compact
+                    && ui
+                        .add_enabled(has_t0, ghost_button(self.tr("Clear T0", "T0 解除")))
+                        .on_hover_text("Shift+T")
+                        .clicked()
+                {
+                    clear_t0 = true;
+                }
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let max_idx = total.saturating_sub(1);
+                    let digits = max_idx.to_string().len().max(1);
+                    let pos_text = format!("#{displayed:0digits$} / {max_idx:0digits$}");
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new(pos_text).monospace())
+                                .min_size(Vec2::new(0.0, 30.0)),
+                        )
+                        .on_hover_text(
+                            self.tr("Jump to frame (G / Ctrl+G)", "フレームへ移動 (G / Ctrl+G)"),
+                        )
+                        .clicked()
+                    {
+                        open_jump = true;
+                    }
+                });
+            },
+        );
 
         if let Some(d) = step_delta {
             if let Some(action) = self.state.step(d) {

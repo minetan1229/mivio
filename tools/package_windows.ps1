@@ -114,6 +114,16 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path $setupOut) -or (Get-Item $setupOut).
   throw "Windows installer was not created cleanly (exit $LASTEXITCODE)"
 }
 
+$debugSetupOut = Join-Path $distDir "mivio-windows-x64-debug-setup.exe"
+if (Test-Path $debugSetupOut) { Remove-Item $debugSetupOut -Force }
+& $isccPath "/DAppVersion=$AppVersion" "/DStageDir=$stage" "/DOutputDir=$distDir" "tools\mivio-debug.iss"
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $debugSetupOut) -or (Get-Item $debugSetupOut).Length -le 0) {
+  throw "Windows debug installer was not created cleanly (exit $LASTEXITCODE)"
+}
+
+$debugExeOut = Join-Path $distDir "mivio-debug.exe"
+Copy-Item "target\release\mivio-debug.exe" $debugExeOut -Force
+
 $installerSmokeDir = Join-Path $RunnerTemp "$SmokeDirName-installer"
 if (Test-Path $installerSmokeDir) { Remove-Item $installerSmokeDir -Recurse -Force }
 $installProc = Start-Process -FilePath $setupOut -ArgumentList @(
@@ -152,10 +162,14 @@ if ($FfmpegCommit -ne "") {
     throw "FFmpeg corresponding source archive was not downloaded cleanly"
   }
   $setupHash = (Get-FileHash -Path $setupOut -Algorithm SHA256).Hash.ToLowerInvariant()
+  $debugSetupHash = (Get-FileHash -Path $debugSetupOut -Algorithm SHA256).Hash.ToLowerInvariant()
+  $debugExeHash = (Get-FileHash -Path $debugExeOut -Algorithm SHA256).Hash.ToLowerInvariant()
   $zipHash = (Get-FileHash -Path $zipOut -Algorithm SHA256).Hash.ToLowerInvariant()
   $srcHash = (Get-FileHash -Path $ffmpegSrcOut -Algorithm SHA256).Hash.ToLowerInvariant()
   @(
     "$setupHash  mivio-windows-x64-setup.exe"
+    "$debugSetupHash  mivio-windows-x64-debug-setup.exe"
+    "$debugExeHash  mivio-debug.exe"
     "$zipHash  mivio-windows-x64.zip"
     "$srcHash  $ffmpegSrcName"
   ) | Out-File -FilePath (Join-Path $distDir "SHA256SUMS.txt") -Encoding ascii
