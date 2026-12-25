@@ -2,6 +2,11 @@
 
 All notable changes to `mivio` are documented in this file.
 
+## [1.2.11] - 2026-12-25
+
+### Changed
+- **Seamless background auto-update**: In-app updates now invoke the Windows installer with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CLOSEAPPLICATIONS`, skipping all wizard pages and automatically relaunching `mivio` once the update completes (`CloseApplications=yes`, `RestartApplications=no`, and `skipifnotsilent` `[Run]` entry in `tools/mivio.iss` and `tools/mivio-debug.iss`).
+
 ## [1.2.10] - 2026-12-25
 
 ### Added
