@@ -34,7 +34,8 @@ SetupIconFile=..\assets\mivio.ico
 UninstallDisplayIcon={app}\mivio.exe
 UninstallDisplayName=mivio
 AppMutex=mivio_app_mutex
-CloseApplications=no
+CloseApplications=yes
+RestartApplications=no
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -57,3 +58,4 @@ Type: filesandordirs; Name: "{localappdata}\mivio"
 
 [Run]
 Filename: "{app}\mivio-debug.exe"; Description: "{cm:LaunchProgram,mivio (Debug)}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\mivio-debug.exe"; Flags: nowait skipifnotsilent

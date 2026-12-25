@@ -17,6 +17,13 @@ pub const LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/minetan1229/mivio/releases/latest";
 pub const TLS_BACKEND_LABEL: &str = "native-tls";
 const MAX_INSTALLER_BYTES: u64 = 256 * 1024 * 1024;
+pub const SILENT_UPDATE_ARGS: &[&str] = &[
+    "/VERYSILENT",
+    "/SUPPRESSMSGBOXES",
+    "/NORESTART",
+    "/SP-",
+    "/CLOSEAPPLICATIONS",
+];
 
 #[derive(Deserialize)]
 struct GithubRelease {
@@ -286,6 +293,7 @@ pub fn download_verify_and_launch(info: &UpdateReleaseInfo) -> Result<PathBuf, S
     {
         crate::adapters::release_instance_mutex();
         std::process::Command::new(&out_path)
+            .args(SILENT_UPDATE_ARGS)
             .spawn()
             .map_err(|e| format!("Failed to launch installer: {e}"))?;
     }
@@ -317,5 +325,14 @@ mod tests {
     fn builds_agent_with_native_tls_connector() {
         let agent = build_agent(5);
         assert!(agent.is_ok());
+    }
+
+    #[test]
+    fn silent_update_args_enable_unattended_inno_upgrade() {
+        assert!(SILENT_UPDATE_ARGS.contains(&"/VERYSILENT"));
+        assert!(SILENT_UPDATE_ARGS.contains(&"/SUPPRESSMSGBOXES"));
+        assert!(SILENT_UPDATE_ARGS.contains(&"/NORESTART"));
+        assert!(SILENT_UPDATE_ARGS.contains(&"/SP-"));
+        assert!(SILENT_UPDATE_ARGS.contains(&"/CLOSEAPPLICATIONS"));
     }
 }

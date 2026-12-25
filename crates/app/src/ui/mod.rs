@@ -1241,13 +1241,13 @@ impl MivioUi {
         };
         let detail = if is_ja {
             format!(
-                "現在 v{} → 最新 v{}。GitHub Releases から Windows インストーラを取得し、SHA-256 を検証してから起動します。",
+                "現在 v{} → 最新 v{}。SHA-256 を検証してバックグラウンドで更新し、自動で再起動します。",
                 env!("CARGO_PKG_VERSION"),
                 info.version
             )
         } else {
             format!(
-                "Current v{} -> Latest v{}. Downloads the Windows installer from GitHub Releases and verifies SHA-256 before launching.",
+                "Current v{} -> Latest v{}. Verifies SHA-256, updates silently in the background, and restarts automatically.",
                 env!("CARGO_PKG_VERSION"),
                 info.version
             )
@@ -1271,8 +1271,8 @@ impl MivioUi {
                     ui.add_space(10.0);
                     ui.label(
                         RichText::new(self.tr(
-                            "Downloading installer and verifying SHA-256...",
-                            "インストーラをダウンロード・SHA-256検証中...",
+                            "Downloading, verifying SHA-256, and applying update...",
+                            "アップデートを取得・検証して適用中...",
                         ))
                         .small()
                         .color(theme::ACCENT_PRIMARY),
