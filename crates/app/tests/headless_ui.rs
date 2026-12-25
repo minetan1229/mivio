@@ -755,3 +755,81 @@ fn language_toggle_switches_between_en_and_ja_cleanly() {
     assert!(matches!(h.ui.state.phase, AppPhase::Idle));
     assert_eq!(h.ui.prefs.language.toggle().button_label(), "EN");
 }
+
+#[test]
+fn workspace_mode_switch_opens_tracking_tab_and_selects_smart_tool() {
+    let mut h = Harness::boot_to_ready();
+    h.ui.prefs.language = mivio_app::adapters::UiLanguage::Ja;
+    assert!(!h.ui.state.detail_panel_open);
+    assert_eq!(h.ui.tool_mode, ToolMode::Inspect);
+
+    h.ui.enter_tracking_workspace();
+    assert!(h.ui.state.detail_panel_open);
+    assert_eq!(h.ui.right_tab, mivio_app::ui::RightPanelTab::Tracking);
+    assert_eq!(h.ui.tool_mode, ToolMode::Calibrate);
+
+    let _ = h.step(
+        MIN_SPLASH_MS + TRANSITION_MS + 100,
+        [1280.0, 720.0],
+        vec![],
+        vec![],
+    );
+    let _ = h.step(
+        MIN_SPLASH_MS + TRANSITION_MS + 120,
+        [800.0, 600.0],
+        vec![],
+        vec![],
+    );
+
+    if let AppPhase::Ready { session, .. } = &mut h.ui.state.phase {
+        session.tracking.calibration_p1 = Some(mivio_core::tracking::Point2D::new(0.0, 0.0));
+        session.tracking.calibration_p2 = Some(mivio_core::tracking::Point2D::new(100.0, 0.0));
+        session.tracking.calibration_length_m = 1.0;
+    }
+    h.ui.tool_mode = ToolMode::Inspect;
+    h.ui.enter_tracking_workspace();
+    assert_eq!(h.ui.tool_mode, ToolMode::TrackCenter);
+}
+
+#[test]
+fn tracking_panel_auto_snap_toggle_disables_candidate_proposal() {
+    let mut h = Harness::boot_to_ready();
+    h.ui.tool_mode = ToolMode::TrackCenter;
+    h.ui.auto_snap_assist = false;
+
+    if let AppPhase::Ready { session, .. } = &mut h.ui.state.phase {
+        session
+            .tracking
+            .confirm_center(0, 0, 0.0, mivio_core::tracking::Point2D::new(100.0, 80.0));
+    }
+
+    let gen_id = h.ui.state.active_generation_id;
+    let _ = h.step(
+        MIN_SPLASH_MS + TRANSITION_MS + 100,
+        [1280.0, 720.0],
+        vec![Event::Key {
+            key: Key::ArrowRight,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+        vec![],
+    );
+    let _ = h.step(
+        MIN_SPLASH_MS + TRANSITION_MS + 120,
+        [1280.0, 720.0],
+        vec![],
+        vec![BgEvent::FrameDecoded {
+            generation_id: gen_id,
+            target_index: 1,
+            frames: vec![make_frame(1)],
+        }],
+    );
+
+    if let AppPhase::Ready { session, .. } = &h.ui.state.phase {
+        assert!(session.tracking.sample(1).is_none());
+    } else {
+        panic!("expected Ready phase");
+    }
+}

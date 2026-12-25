@@ -1,4 +1,5 @@
 mod boot;
+mod components;
 mod input;
 mod inspector;
 mod timeline;
@@ -81,6 +82,13 @@ pub enum ToolMode {
     TrackNoseTail,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RightPanelTab {
+    #[default]
+    Tracking,
+    Info,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DragTarget {
     CalP1,
@@ -122,6 +130,7 @@ pub struct MivioUi {
     last_notice_text: Option<String>,
     notice_expires_ms: Option<u64>,
     pub tool_mode: ToolMode,
+    pub right_tab: RightPanelTab,
     pub calibration_length_input: String,
     calibration_input_focused: bool,
     pub auto_snap_assist: bool,
@@ -145,6 +154,24 @@ impl MivioUi {
             ja
         } else {
             en
+        }
+    }
+
+    pub fn enter_tracking_workspace(&mut self) {
+        self.state.detail_panel_open = true;
+        self.right_tab = RightPanelTab::Tracking;
+        if let AppPhase::Ready { session, .. } = &self.state.phase {
+            if self.tool_mode == ToolMode::Inspect {
+                let calibrated = session
+                    .tracking
+                    .scale_px_per_m(session.metadata.sar_num, session.metadata.sar_den)
+                    .is_some();
+                if !calibrated {
+                    self.tool_mode = ToolMode::Calibrate;
+                } else if session.tracking.confirmed_samples().len() < 4 {
+                    self.tool_mode = ToolMode::TrackCenter;
+                }
+            }
         }
     }
 
@@ -182,6 +209,7 @@ impl MivioUi {
             last_notice_text: None,
             notice_expires_ms: None,
             tool_mode: ToolMode::Inspect,
+            right_tab: RightPanelTab::Tracking,
             calibration_length_input: "1.00".to_string(),
             calibration_input_focused: false,
             auto_snap_assist: true,
@@ -698,6 +726,14 @@ impl MivioUi {
     ) {
         let compact = ctx.screen_rect().width() < theme::COMPACT_WIDTH_THRESHOLD;
         let is_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        let is_ja = self.prefs.language.is_ja();
+        let is_ready = matches!(self.state.phase, AppPhase::Ready { .. });
+        let in_tracking_mode = self.tool_mode != ToolMode::Inspect
+            || (self.state.detail_panel_open && self.right_tab == RightPanelTab::Tracking);
+
+        let mut switch_to_playback = false;
+        let mut switch_to_tracking = false;
+
         egui::TopBottomPanel::top("mivio_top_bar")
             .exact_height(theme::TOP_BAR_HEIGHT)
             .frame(
@@ -716,34 +752,35 @@ impl MivioUi {
                     Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
                 );
                 ui.spacing_mut().item_spacing.x = 6.0;
-                ui.spacing_mut().button_padding = egui::vec2(8.0, 2.0);
-                ui.spacing_mut().interact_size.y = theme::TOP_BAR_CONTROL_HEIGHT;
                 ui.horizontal_centered(|ui| {
                     titlebar::paint_titlebar_brand(ui);
                     ui.add_space(4.0);
 
-                    if ui
-                        .add(ghost_button(self.tr("Open", "開く")))
-                        .on_hover_text("Ctrl+O")
-                        .clicked()
+                    if components::studio_button(
+                        ui,
+                        self.tr("Open", "開く"),
+                        components::ButtonKind::Ghost,
+                        Vec2::new(0.0, theme::TOP_BAR_CONTROL_HEIGHT),
+                    )
+                    .on_hover_text("Ctrl+O")
+                    .clicked()
                     {
                         self.trigger_open_dialog(dialog, actions);
                     }
 
                     if let AppPhase::Ready { session, .. } = &self.state.phase {
-                        ui.add_space(4.0);
-                        let name_max_w = if compact { 150.0 } else { 220.0 };
-                        let font_id = egui::TextStyle::Body.resolve(ui.style());
+                        ui.add_space(2.0);
+                        let name_max_w = if compact { 120.0 } else { 190.0 };
+                        let font_id = components::resolve_font(ctx, theme::ui_bold_font_id(13.0));
                         let name_w = (ui.fonts(|f| {
                             f.layout_no_wrap(
                                 session.metadata.file_name.clone(),
-                                font_id,
+                                font_id.clone(),
                                 theme::TEXT_PRIMARY,
                             )
                             .size()
                             .x
-                        }) * 1.08
-                            + 4.0)
+                        }) + 6.0)
                             .min(name_max_w)
                             .max(40.0);
                         ui.allocate_ui_with_layout(
@@ -753,7 +790,7 @@ impl MivioUi {
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(&session.metadata.file_name)
-                                            .strong()
+                                            .font(font_id)
                                             .color(theme::TEXT_PRIMARY),
                                     )
                                     .truncate(),
@@ -761,45 +798,52 @@ impl MivioUi {
                                 .on_hover_text(&session.metadata.file_name);
                             },
                         );
-                        let res = format!("{}x{}", session.metadata.width, session.metadata.height);
-                        render_meta_pill(ui, &res, theme::TEXT_SECONDARY);
+
                         if !compact {
-                            if let Some(fps) = session.metadata.avg_frame_rate {
-                                let val = fps.num() as f64 / fps.den() as f64;
-                                let fps_label = if (val - val.round()).abs() < 0.01 {
-                                    format!("{} fps", val.round() as i64)
-                                } else {
-                                    format!("{val:.2} fps")
-                                };
-                                render_meta_pill(ui, &fps_label, theme::TEXT_SECONDARY);
-                            }
-                            let codec_info = format!(
-                                "{} · {}",
-                                session.metadata.codec_name, session.metadata.pixel_format
-                            );
-                            render_meta_pill(ui, &codec_info, theme::TEXT_SECONDARY);
-                            if session.metadata.is_hdr {
-                                render_meta_pill(ui, "HDR (SDR)", theme::STATUS_WARN);
-                            }
-                            if session.metadata.has_non_square_sar() {
-                                let sar = format!(
-                                    "SAR {}:{}",
-                                    session.metadata.sar_num, session.metadata.sar_den
+                            if session.index.rate_kind() == StreamRateKind::Vfr
+                                || !session.cfr_report.cfr_valid
+                            {
+                                components::status_pill(
+                                    ui,
+                                    if session.index.rate_kind() == StreamRateKind::Vfr {
+                                        "VFR"
+                                    } else {
+                                        "CFR >1ms"
+                                    },
+                                    theme::STATUS_WARN,
+                                    theme::STATUS_WARN_TINT,
+                                    theme::BORDER_SUBTLE,
+                                    theme::TOP_BAR_PILL_HEIGHT,
                                 );
-                                render_meta_pill(ui, &sar, theme::STATUS_WARN);
+                            } else if session.metadata.is_hdr {
+                                components::status_pill(
+                                    ui,
+                                    "HDR",
+                                    theme::STATUS_WARN,
+                                    theme::STATUS_WARN_TINT,
+                                    theme::BORDER_SUBTLE,
+                                    theme::TOP_BAR_PILL_HEIGHT,
+                                );
                             }
-                            let rate_badge = match session.index.rate_kind() {
-                                StreamRateKind::Cfr => "CFR",
-                                StreamRateKind::Vfr => "VFR",
-                                StreamRateKind::NotApplicable => "N/A",
-                            };
-                            let badge_color = match session.index.rate_kind() {
-                                StreamRateKind::Vfr => theme::STATUS_WARN,
-                                _ => theme::TEXT_SECONDARY,
-                            };
-                            render_meta_pill(ui, rate_badge, badge_color);
-                            if !session.cfr_report.cfr_valid {
-                                render_meta_pill(ui, "CFR >1ms", theme::STATUS_WARN);
+                        }
+                    }
+
+                    if is_ready {
+                        ui.add_space(6.0);
+                        let mode_labels =
+                            [self.tr("Playback", "再生"), self.tr("2D Track", "2D 追尾")];
+                        let active_mode = if in_tracking_mode { 1 } else { 0 };
+                        if let Some(clicked) = components::segmented_tabs(
+                            ui,
+                            &mode_labels,
+                            active_mode,
+                            None,
+                            theme::TOP_BAR_CONTROL_HEIGHT,
+                        ) {
+                            if clicked == 0 {
+                                switch_to_playback = true;
+                            } else {
+                                switch_to_tracking = true;
                             }
                         }
                     }
@@ -807,14 +851,14 @@ impl MivioUi {
                     if let Some(notice) = &self.state.status_notice {
                         if !compact {
                             ui.allocate_ui_with_layout(
-                                Vec2::new(180.0, ui.available_height()),
+                                Vec2::new(160.0, ui.available_height()),
                                 Layout::left_to_right(Align::Center),
                                 |ui| {
                                     ui.add(
                                         egui::Label::new(
                                             RichText::new(notice)
                                                 .small()
-                                                .color(theme::ACCENT_PRIMARY),
+                                                .color(theme::TEXT_SECONDARY),
                                         )
                                         .truncate(),
                                     );
@@ -823,60 +867,43 @@ impl MivioUi {
                         }
                     }
 
-                    let is_ja = self.prefs.language.is_ja();
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if !is_fullscreen {
                             titlebar::render_window_controls(ui, ctx, is_ja);
                             ui.add_space(4.0);
                         }
 
-                        if ui
-                            .add(
-                                ghost_button(self.prefs.language.button_label())
-                                    .min_size(Vec2::new(56.0, theme::TOP_BAR_CONTROL_HEIGHT)),
-                            )
-                            .on_hover_text(
-                                self.tr("Switch language (EN / 日本語)", "言語切替 (EN / 日本語)"),
-                            )
-                            .clicked()
+                        if components::studio_button(
+                            ui,
+                            self.prefs.language.button_label(),
+                            components::ButtonKind::Ghost,
+                            Vec2::new(56.0, theme::TOP_BAR_CONTROL_HEIGHT),
+                        )
+                        .on_hover_text(
+                            self.tr("Switch language (EN / 日本語)", "言語切替 (EN / 日本語)"),
+                        )
+                        .clicked()
                         {
                             self.prefs.language = self.prefs.language.toggle();
                         }
 
                         if self.debug_mode {
-                            let has_err = self
-                                .last_update_check
-                                .as_ref()
-                                .and_then(|s| s.error.as_ref())
-                                .is_some();
-                            let dbg_text_color = if has_err {
-                                theme::STATUS_ERR
-                            } else if self.debug_modal_open {
-                                theme::ACCENT_PRIMARY
+                            let dbg_kind = if self.debug_modal_open {
+                                components::ButtonKind::ActiveToggle
                             } else {
-                                theme::STATUS_WARN
+                                components::ButtonKind::Secondary
                             };
-                            let dbg_btn = egui::Button::new(
-                                RichText::new("Debug")
-                                    .small()
-                                    .strong()
-                                    .color(dbg_text_color),
+                            if components::studio_button(
+                                ui,
+                                "Debug",
+                                dbg_kind,
+                                Vec2::new(0.0, theme::TOP_BAR_CONTROL_HEIGHT),
                             )
-                            .fill(if self.debug_modal_open {
-                                theme::ACCENT_TINT
-                            } else {
-                                theme::BG_CONTROL
-                            })
-                            .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
-                            .rounding(Rounding::same(theme::RADIUS_PILL))
-                            .min_size(Vec2::new(0.0, theme::TOP_BAR_CONTROL_HEIGHT));
-                            if ui
-                                .add(dbg_btn)
-                                .on_hover_text(self.tr(
-                                    "Open Debug & Update Diagnostics",
-                                    "デバッグ・更新診断パネルを開く",
-                                ))
-                                .clicked()
+                            .on_hover_text(self.tr(
+                                "Open Debug & Update Diagnostics",
+                                "デバッグ・更新診断パネルを開く",
+                            ))
+                            .clicked()
                             {
                                 self.debug_modal_open = !self.debug_modal_open;
                             }
@@ -890,67 +917,78 @@ impl MivioUi {
                             } else {
                                 format!("Update v{}", info.version)
                             };
-                            let pill = egui::Button::new(
-                                RichText::new(label)
-                                    .small()
-                                    .strong()
-                                    .color(theme::ACCENT_PRIMARY),
+                            if components::studio_button(
+                                ui,
+                                &label,
+                                components::ButtonKind::Primary,
+                                Vec2::new(0.0, theme::TOP_BAR_CONTROL_HEIGHT),
                             )
-                            .fill(theme::ACCENT_TINT)
-                            .stroke(Stroke::new(1.0_f32, theme::BORDER_FOCUS))
-                            .rounding(Rounding::same(theme::RADIUS_PILL))
-                            .min_size(Vec2::new(0.0, theme::TOP_BAR_CONTROL_HEIGHT));
-                            if ui
-                                .add(pill)
-                                .on_hover_text(self.tr(
-                                    "Review and install new version",
-                                    "新しいバージョンを確認・更新",
-                                ))
-                                .clicked()
+                            .on_hover_text(self.tr(
+                                "Review and install new version",
+                                "新しいバージョンを確認・更新",
+                            ))
+                            .clicked()
                             {
                                 self.update_error = None;
                                 self.update_modal_open = true;
                             }
                         }
 
-                        let inspector_btn = ui
-                            .add(toggle_button(
-                                self.tr("Inspector", "詳細"),
-                                self.state.detail_panel_open,
-                            ))
-                            .on_hover_text(
-                                self.tr("Toggle Detail Card (D / Tab)", "詳細パネル切替 (D / Tab)"),
-                            );
-                        if inspector_btn.clicked() {
-                            self.state.detail_panel_open = !self.state.detail_panel_open;
+                        let info_active =
+                            self.state.detail_panel_open && self.right_tab == RightPanelTab::Info;
+                        if components::studio_button(
+                            ui,
+                            self.tr("Info", "動画情報"),
+                            if info_active {
+                                components::ButtonKind::ActiveToggle
+                            } else {
+                                components::ButtonKind::Ghost
+                            },
+                            Vec2::new(0.0, theme::TOP_BAR_CONTROL_HEIGHT),
+                        )
+                        .on_hover_text(self.tr(
+                            "Toggle Video Info (D / Tab)",
+                            "動画情報パネル切替 (D / Tab)",
+                        ))
+                        .clicked()
+                        {
+                            if info_active {
+                                self.state.detail_panel_open = false;
+                            } else {
+                                self.state.detail_panel_open = true;
+                                self.right_tab = RightPanelTab::Info;
+                            }
                         }
 
-                        let hud_btn = ui
-                            .add(toggle_button("HUD", self.state.hud_visible))
-                            .on_hover_text(self.tr("Toggle Pill HUD (H)", "HUD 表示切替 (H)"));
-                        if hud_btn.clicked() {
+                        if components::studio_button(
+                            ui,
+                            "HUD",
+                            if self.state.hud_visible {
+                                components::ButtonKind::ActiveToggle
+                            } else {
+                                components::ButtonKind::Ghost
+                            },
+                            Vec2::new(0.0, theme::TOP_BAR_CONTROL_HEIGHT),
+                        )
+                        .on_hover_text(self.tr("Toggle Pill HUD (H)", "HUD 表示切替 (H)"))
+                        .clicked()
+                        {
                             self.state.hud_visible = !self.state.hud_visible;
                             self.prefs.hud_visible = self.state.hud_visible;
                         }
 
-                        if matches!(self.state.phase, AppPhase::Ready { .. })
-                            && ui
-                                .add(
-                                    ghost_button_rich(if matches!(self.zoom_mode, ZoomMode::Fit) {
-                                        RichText::new(self.zoom_mode.label_localized(is_ja))
-                                            .color(theme::TEXT_PRIMARY)
-                                    } else {
-                                        RichText::new(self.zoom_mode.label_localized(is_ja))
-                                            .monospace()
-                                            .color(theme::TEXT_PRIMARY)
-                                    })
-                                    .min_size(Vec2::new(52.0, theme::TOP_BAR_CONTROL_HEIGHT)),
-                                )
-                                .on_hover_text(self.tr(
-                                    "Click to toggle Fit / 100% (F / 1)",
-                                    "クリックで 全体 / 100% 切替 (F / 1)",
-                                ))
-                                .clicked()
+                        if is_ready
+                            && components::studio_button(
+                                ui,
+                                &self.zoom_mode.label_localized(is_ja),
+                                components::ButtonKind::Ghost,
+                                Vec2::new(54.0, theme::TOP_BAR_CONTROL_HEIGHT),
+                            )
+                            .on_hover_text(self.tr(
+                                "Click to toggle Fit / 100% (F / 1)",
+                                "クリックで 全体 / 100% 切替 (F / 1)",
+                            ))
+                            .clicked()
                         {
                             self.zoom_mode = match self.zoom_mode {
                                 ZoomMode::Fit => ZoomMode::Scale(1.0),
@@ -970,6 +1008,15 @@ impl MivioUi {
                     });
                 });
             });
+
+        if switch_to_tracking {
+            self.enter_tracking_workspace();
+        } else if switch_to_playback {
+            self.tool_mode = ToolMode::Inspect;
+            if self.right_tab == RightPanelTab::Tracking {
+                self.state.detail_panel_open = false;
+            }
+        }
     }
     fn render_debug_modal(
         &mut self,
@@ -1239,21 +1286,21 @@ impl MivioUi {
 
                 ui.add_space(14.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let install_btn = egui::Button::new(
-                        RichText::new(if self.update_downloading {
-                            self.tr("Updating...", "更新中...")
-                        } else {
-                            self.tr("Update Now", "今すぐ更新")
-                        })
-                        .strong()
-                        .color(theme::TEXT_ON_ACCENT),
-                    )
-                    .fill(theme::ACCENT_PRIMARY)
-                    .stroke(Stroke::NONE)
-                    .rounding(Rounding::same(theme::RADIUS_CONTROL));
-
+                    let update_label = if self.update_downloading {
+                        self.tr("Updating...", "更新中...")
+                    } else {
+                        self.tr("Update Now", "今すぐ更新")
+                    };
                     if ui
-                        .add_enabled(!self.update_downloading, install_btn)
+                        .add_enabled_ui(!self.update_downloading, |ui| {
+                            components::studio_button(
+                                ui,
+                                update_label,
+                                components::ButtonKind::Primary,
+                                Vec2::new(108.0, 28.0),
+                            )
+                        })
+                        .inner
                         .clicked()
                     {
                         install_clicked = true;
@@ -1281,44 +1328,11 @@ impl MivioUi {
     }
 }
 
-fn ghost_button(label: &str) -> egui::Button<'_> {
-    egui::Button::new(RichText::new(label).color(theme::TEXT_PRIMARY))
-        .fill(Color32::TRANSPARENT)
-        .stroke(Stroke::NONE)
-        .rounding(Rounding::same(theme::RADIUS_CONTROL))
-}
-
 fn ghost_button_rich(text: RichText) -> egui::Button<'static> {
     egui::Button::new(text)
         .fill(Color32::TRANSPARENT)
         .stroke(Stroke::NONE)
         .rounding(Rounding::same(theme::RADIUS_CONTROL))
-}
-
-fn toggle_button(label: &str, active: bool) -> egui::Button<'_> {
-    let (fill, text_color) = if active {
-        (theme::ACCENT_TINT, theme::ACCENT_PRIMARY)
-    } else {
-        (Color32::TRANSPARENT, theme::TEXT_SECONDARY)
-    };
-    egui::Button::new(RichText::new(label).color(text_color))
-        .fill(fill)
-        .stroke(Stroke::NONE)
-        .rounding(Rounding::same(theme::RADIUS_CONTROL))
-}
-
-fn render_meta_pill(ui: &mut egui::Ui, text: &str, color: Color32) {
-    Frame::none()
-        .fill(theme::BG_CONTROL)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
-        .rounding(Rounding::same(theme::RADIUS_PILL))
-        .inner_margin(Margin::symmetric(7.0, 0.0))
-        .show(ui, |ui| {
-            ui.set_min_height(theme::TOP_BAR_PILL_HEIGHT);
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.label(RichText::new(text).small().color(color));
-            });
-        });
 }
 
 fn frame_to_color_image(frame: &DecodedFrame) -> ColorImage {

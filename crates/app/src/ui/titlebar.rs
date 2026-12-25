@@ -1,6 +1,6 @@
 use egui::{
     Color32, CursorIcon, Frame, Margin, Order, Painter, PointerButton, Pos2, Rect, ResizeDirection,
-    RichText, Rounding, Sense, Stroke, Vec2, ViewportCommand,
+    Rounding, Sense, Stroke, Vec2, ViewportCommand,
 };
 
 use crate::theme;
@@ -94,19 +94,21 @@ pub(super) fn render_boot_titlebar(ctx: &egui::Context, is_ja: bool) {
 pub(super) fn paint_titlebar_brand(ui: &mut egui::Ui) {
     let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
     paint_mini_cat_icon(ui.painter(), icon_rect);
-    let brand_id = theme::brand_font_id(14.0);
-    let has_brand = ui.ctx().fonts(|f| f.families().contains(&brand_id.family));
-    let wordmark = if has_brand {
-        RichText::new("mivio")
-            .font(brand_id)
-            .color(theme::TEXT_PRIMARY)
-    } else {
-        RichText::new("mivio")
-            .strong()
-            .size(14.0)
-            .color(theme::TEXT_PRIMARY)
-    };
-    ui.label(wordmark);
+    let brand_id = super::components::resolve_font(ui.ctx(), theme::brand_font_id(14.5));
+    let text_w = ui.fonts(|f| {
+        f.layout_no_wrap("mivio".to_owned(), brand_id.clone(), theme::TEXT_PRIMARY)
+            .size()
+            .x
+    });
+    let (word_rect, _) = ui.allocate_exact_size(Vec2::new(text_w + 2.0, 20.0), Sense::hover());
+    super::components::draw_centered_label(
+        ui.painter(),
+        word_rect,
+        "mivio",
+        brand_id,
+        theme::TEXT_PRIMARY,
+        true,
+    );
 }
 
 pub(super) fn handle_drag_response(ctx: &egui::Context, response: &egui::Response) {

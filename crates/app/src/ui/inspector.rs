@@ -7,25 +7,23 @@ use mivio_core::state::{AppPhase, WorkerAction};
 
 use crate::theme;
 
-use super::{ghost_button, MivioUi};
+use super::components::{segmented_tabs, studio_button, studio_card, ButtonKind};
+use super::{MivioUi, RightPanelTab};
 
 pub(super) fn section_header(ui: &mut egui::Ui, title: &str, with_divider: bool) {
     if with_divider {
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(4.0);
+        ui.add_space(6.0);
     }
     ui.label(
         RichText::new(title)
-            .small()
-            .strong()
-            .color(theme::TEXT_MUTED),
+            .font(theme::ui_bold_font_id(11.5))
+            .color(theme::TEXT_SECONDARY),
     );
     ui.add_space(4.0);
 }
 
 pub(super) fn kv_row(ui: &mut egui::Ui, key: &str, value: &str) {
-    ui.label(RichText::new(key).small().color(theme::TEXT_SECONDARY));
+    ui.label(RichText::new(key).small().color(theme::TEXT_MUTED));
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.label(
             RichText::new(value)
@@ -38,7 +36,7 @@ pub(super) fn kv_row(ui: &mut egui::Ui, key: &str, value: &str) {
 }
 
 pub(super) fn kv_row_colored(ui: &mut egui::Ui, key: &str, value: &str, color: egui::Color32) {
-    ui.label(RichText::new(key).small().color(theme::TEXT_SECONDARY));
+    ui.label(RichText::new(key).small().color(theme::TEXT_MUTED));
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.label(RichText::new(value).monospace().small().color(color));
     });
@@ -70,9 +68,9 @@ impl MivioUi {
                     .rounding(Rounding::same(theme::RADIUS_CARD))
                     .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
                     .shadow(theme::floating_shadow())
-                    .inner_margin(Margin::same(14.0))
+                    .inner_margin(Margin::same(12.0))
                     .show(ui, |ui| {
-                        ui.set_width(theme::DETAIL_PANEL_WIDTH - 28.0);
+                        ui.set_width(theme::DETAIL_PANEL_WIDTH - 24.0);
                         ui.set_max_height(
                             (screen.height()
                                 - theme::TOP_BAR_HEIGHT
@@ -92,6 +90,55 @@ impl MivioUi {
         dialog: &mut dyn FileDialogPort,
         actions: &mut Vec<WorkerAction>,
     ) {
+        let content_w = ui.available_width().max(180.0);
+        let tab_labels = [
+            self.tr("2D Tracking", "2D 追尾"),
+            self.tr("Video Info", "動画情報"),
+        ];
+        let active_idx = match self.right_tab {
+            RightPanelTab::Tracking => 0,
+            RightPanelTab::Info => 1,
+        };
+        if let Some(clicked) = segmented_tabs(
+            ui,
+            &tab_labels,
+            active_idx,
+            Some(content_w),
+            theme::RIGHT_PANEL_TAB_HEIGHT,
+        ) {
+            self.right_tab = if clicked == 0 {
+                RightPanelTab::Tracking
+            } else {
+                RightPanelTab::Info
+            };
+        }
+        ui.add_space(8.0);
+
+        match self.right_tab {
+            RightPanelTab::Tracking => {
+                egui::ScrollArea::vertical()
+                    .id_salt("mivio_tracking_scroll")
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                        let inner_w = (ui.available_width() - 4.0).max(160.0);
+                        ui.set_width(inner_w);
+                        self.render_tracking_section(ui, dialog, actions);
+                    });
+            }
+            RightPanelTab::Info => {
+                self.render_video_info_tab(ui, clipboard, dialog, actions);
+            }
+        }
+    }
+
+    fn render_video_info_tab(
+        &mut self,
+        ui: &mut egui::Ui,
+        clipboard: &mut dyn ClipboardPort,
+        dialog: &mut dyn FileDialogPort,
+        actions: &mut Vec<WorkerAction>,
+    ) {
         let mut do_copy_tsv = false;
         let mut do_copy_csv = false;
         let mut do_copy_header_tsv = false;
@@ -101,200 +148,223 @@ impl MivioUi {
         let mut do_open = false;
 
         egui::ScrollArea::vertical()
+            .id_salt("mivio_info_scroll")
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
-                let content_w = (ui.available_width() - 6.0).max(160.0);
+                let content_w = (ui.available_width() - 4.0).max(160.0);
                 ui.set_width(content_w);
 
                 let AppPhase::Ready { session, .. } = &self.state.phase else {
                     return;
                 };
 
-                section_header(ui, self.tr("Frame & Timing", "フレーム・時間"), false);
-                if let Some(hud) =
-                    build_hud_readout(&session.index, session.displayed_frame, session.t0_frame)
-                {
-                    egui::Grid::new("mivio_frame_timing_grid")
+                studio_card(ui, |ui| {
+                    section_header(ui, self.tr("Frame & Timing", "フレーム・時間"), false);
+                    if let Some(hud) =
+                        build_hud_readout(&session.index, session.displayed_frame, session.t0_frame)
+                    {
+                        egui::Grid::new("mivio_frame_timing_grid")
+                            .num_columns(2)
+                            .spacing([8.0, 4.0])
+                            .min_col_width(72.0)
+                            .show(ui, |ui| {
+                                kv_row(ui, self.tr("Frame", "フレーム"), &hud.frame_position);
+                                kv_row(ui, self.tr("Timecode", "タイムコード"), &hud.timecode);
+                                kv_row(
+                                    ui,
+                                    "T0 / Δf",
+                                    &format!("{} · {}", hud.t0_label, hud.delta_frames_label),
+                                );
+                                kv_row(
+                                    ui,
+                                    "Δt / dt",
+                                    &format!("{} · {}", hud.delta_time_label, hud.dt_prev_label),
+                                );
+                                if let Some(entry) = session.index.entry(session.displayed_frame) {
+                                    kv_row(
+                                        ui,
+                                        "PTS",
+                                        &format!("{} ({})", entry.pts, session.index.time_base()),
+                                    );
+                                }
+                            });
+                    }
+
+                    ui.add_space(6.0);
+                    let card_w = ui.available_width();
+                    let btn_w = ((card_w - 6.0) * 0.5).max(72.0);
+                    let btn_size = Vec2::new(btn_w, 26.0);
+                    egui::Grid::new("mivio_copy_grid")
+                        .num_columns(2)
+                        .spacing([6.0, 6.0])
+                        .show(ui, |ui| {
+                            if studio_button(
+                                ui,
+                                self.tr("Copy TSV", "TSV コピー"),
+                                ButtonKind::Secondary,
+                                btn_size,
+                            )
+                            .on_hover_text("Ctrl+C")
+                            .clicked()
+                            {
+                                do_copy_tsv = true;
+                            }
+                            if studio_button(
+                                ui,
+                                self.tr("Copy CSV", "CSV コピー"),
+                                ButtonKind::Secondary,
+                                btn_size,
+                            )
+                            .clicked()
+                            {
+                                do_copy_csv = true;
+                            }
+                            ui.end_row();
+                            if studio_button(
+                                ui,
+                                self.tr("TSV Header", "TSV ヘッダ"),
+                                ButtonKind::Secondary,
+                                btn_size,
+                            )
+                            .clicked()
+                            {
+                                do_copy_header_tsv = true;
+                            }
+                            if studio_button(
+                                ui,
+                                self.tr("CSV Header", "CSV ヘッダ"),
+                                ButtonKind::Secondary,
+                                btn_size,
+                            )
+                            .clicked()
+                            {
+                                do_copy_header_csv = true;
+                            }
+                            ui.end_row();
+                        });
+                });
+
+                ui.add_space(6.0);
+                studio_card(ui, |ui| {
+                    section_header(ui, self.tr("Stream", "ストリーム情報"), false);
+                    let meta = &session.metadata;
+                    let fps_str = meta
+                        .avg_frame_rate
+                        .map(|r| r.to_string())
+                        .unwrap_or_else(|| "--".to_string());
+                    egui::Grid::new("mivio_stream_grid")
                         .num_columns(2)
                         .spacing([8.0, 4.0])
                         .min_col_width(72.0)
                         .show(ui, |ui| {
-                            kv_row(ui, self.tr("Frame", "フレーム"), &hud.frame_position);
-                            kv_row(ui, self.tr("Timecode", "タイムコード"), &hud.timecode);
                             kv_row(
                                 ui,
-                                "T0 / Δf",
-                                &format!("{} · {}", hud.t0_label, hud.delta_frames_label),
+                                self.tr("Codec", "コーデック"),
+                                &format!("{} ({})", meta.codec_name, meta.pixel_format),
                             );
                             kv_row(
                                 ui,
-                                "Δt / dt",
-                                &format!("{} · {}", hud.delta_time_label, hud.dt_prev_label),
+                                self.tr("Size", "解像度"),
+                                &format!("{}×{}", meta.width, meta.height),
                             );
-                            if let Some(entry) = session.index.entry(session.displayed_frame) {
-                                kv_row(
+                            kv_row(
+                                ui,
+                                "SAR / Rot",
+                                &format!(
+                                    "{}:{} · {}°",
+                                    meta.sar_num, meta.sar_den, meta.rotation_degrees
+                                ),
+                            );
+                            kv_row(
+                                ui,
+                                self.tr("Rate", "レート"),
+                                &format!("{} ({fps_str})", session.index.rate_kind()),
+                            );
+                            kv_row(
+                                ui,
+                                self.tr("Drops", "ドロップ"),
+                                &session.index.drop_count().to_string(),
+                            );
+                            if meta.is_hdr {
+                                kv_row_colored(
                                     ui,
-                                    "PTS",
-                                    &format!("{} ({})", entry.pts, session.index.time_base()),
+                                    self.tr("Color", "色空間"),
+                                    self.tr("HDR (SDR preview)", "HDR (SDR表示)"),
+                                    theme::STATUS_WARN,
                                 );
                             }
                         });
-                }
+                });
 
                 ui.add_space(6.0);
-                let btn_w = ((content_w - 6.0) * 0.5).max(76.0);
-                let btn_size = Vec2::new(btn_w, 28.0);
-                egui::Grid::new("mivio_copy_grid")
-                    .num_columns(2)
-                    .spacing([6.0, 6.0])
-                    .show(ui, |ui| {
-                        if ui
-                            .add_sized(
-                                btn_size,
-                                egui::Button::new(self.tr("Copy TSV", "TSV コピー")),
-                            )
-                            .on_hover_text("Ctrl+C")
-                            .clicked()
-                        {
-                            do_copy_tsv = true;
-                        }
-                        if ui
-                            .add_sized(
-                                btn_size,
-                                egui::Button::new(self.tr("Copy CSV", "CSV コピー")),
-                            )
-                            .clicked()
-                        {
-                            do_copy_csv = true;
-                        }
-                        ui.end_row();
-                        if ui
-                            .add_sized(
-                                btn_size,
-                                egui::Button::new(self.tr("TSV Header", "TSV ヘッダ")),
-                            )
-                            .clicked()
-                        {
-                            do_copy_header_tsv = true;
-                        }
-                        if ui
-                            .add_sized(
-                                btn_size,
-                                egui::Button::new(self.tr("CSV Header", "CSV ヘッダ")),
-                            )
-                            .clicked()
-                        {
-                            do_copy_header_csv = true;
-                        }
-                        ui.end_row();
-                    });
-
-                section_header(ui, self.tr("Stream", "ストリーム情報"), true);
-                let meta = &session.metadata;
-                let fps_str = meta
-                    .avg_frame_rate
-                    .map(|r| r.to_string())
-                    .unwrap_or_else(|| "--".to_string());
-                egui::Grid::new("mivio_stream_grid")
-                    .num_columns(2)
-                    .spacing([8.0, 4.0])
-                    .min_col_width(72.0)
-                    .show(ui, |ui| {
-                        kv_row(
-                            ui,
-                            self.tr("Codec", "コーデック"),
-                            &format!("{} ({})", meta.codec_name, meta.pixel_format),
-                        );
-                        kv_row(
-                            ui,
-                            self.tr("Size", "解像度"),
-                            &format!("{}×{}", meta.width, meta.height),
-                        );
-                        kv_row(
-                            ui,
-                            "SAR / Rot",
-                            &format!(
-                                "{}:{} · {}°",
-                                meta.sar_num, meta.sar_den, meta.rotation_degrees
-                            ),
-                        );
-                        kv_row(
-                            ui,
-                            self.tr("Rate", "レート"),
-                            &format!("{} ({fps_str})", session.index.rate_kind()),
-                        );
-                        kv_row(
-                            ui,
-                            self.tr("Drops", "ドロップ"),
-                            &session.index.drop_count().to_string(),
-                        );
-                        if meta.is_hdr {
-                            kv_row_colored(
+                studio_card(ui, |ui| {
+                    section_header(ui, self.tr("Frame Cache", "フレームキャッシュ"), false);
+                    let used_mib = session.cache.used_bytes() as f64 / (1024.0 * 1024.0);
+                    let budget_mib = session.cache.budget_bytes() as f64 / (1024.0 * 1024.0);
+                    egui::Grid::new("mivio_cache_grid")
+                        .num_columns(2)
+                        .spacing([8.0, 4.0])
+                        .min_col_width(72.0)
+                        .show(ui, |ui| {
+                            kv_row(
                                 ui,
-                                self.tr("Color", "色空間"),
-                                self.tr("HDR (SDR preview)", "HDR (SDR表示)"),
-                                theme::STATUS_WARN,
+                                self.tr("Entries", "保持フレーム"),
+                                &format!(
+                                    "{} ({used_mib:.1} / {budget_mib:.0} MiB)",
+                                    session.cache.len()
+                                ),
                             );
-                        }
-                    });
+                        });
+                });
 
-                section_header(ui, self.tr("Frame Cache", "フレームキャッシュ"), true);
-                let used_mib = session.cache.used_bytes() as f64 / (1024.0 * 1024.0);
-                let budget_mib = session.cache.budget_bytes() as f64 / (1024.0 * 1024.0);
-                egui::Grid::new("mivio_cache_grid")
-                    .num_columns(2)
-                    .spacing([8.0, 4.0])
-                    .min_col_width(72.0)
-                    .show(ui, |ui| {
-                        kv_row(
-                            ui,
-                            self.tr("Entries", "保持フレーム"),
-                            &format!(
-                                "{} ({used_mib:.1} / {budget_mib:.0} MiB)",
-                                session.cache.len()
-                            ),
-                        );
-                    });
-
-                section_header(ui, self.tr("Export", "書き出し"), true);
-                egui::Grid::new("mivio_export_grid")
-                    .num_columns(2)
-                    .spacing([6.0, 6.0])
-                    .show(ui, |ui| {
-                        if ui
-                            .add_sized(btn_size, egui::Button::new(self.tr("Save PNG", "PNG 保存")))
+                ui.add_space(6.0);
+                studio_card(ui, |ui| {
+                    section_header(ui, self.tr("Export", "書き出し"), false);
+                    let card_w = ui.available_width();
+                    let btn_w = ((card_w - 6.0) * 0.5).max(72.0);
+                    let btn_size = Vec2::new(btn_w, 28.0);
+                    egui::Grid::new("mivio_export_grid")
+                        .num_columns(2)
+                        .spacing([6.0, 6.0])
+                        .show(ui, |ui| {
+                            if studio_button(
+                                ui,
+                                self.tr("Save PNG", "PNG 保存"),
+                                ButtonKind::Secondary,
+                                btn_size,
+                            )
                             .on_hover_text("Ctrl+S")
                             .clicked()
-                        {
-                            do_save_png = true;
-                        }
-                        if ui
-                            .add_sized(
+                            {
+                                do_save_png = true;
+                            }
+                            if studio_button(
+                                ui,
+                                self.tr("Copy Image", "画像コピー"),
+                                ButtonKind::Secondary,
                                 btn_size,
-                                egui::Button::new(self.tr("Copy Image", "画像コピー")),
                             )
                             .on_hover_text("Ctrl+Shift+C")
                             .clicked()
-                        {
-                            do_copy_img = true;
-                        }
-                        ui.end_row();
-                    });
-                ui.add_space(2.0);
-                if ui
-                    .add_sized(
-                        Vec2::new(content_w, 28.0),
-                        egui::Button::new(self.tr("Open File", "ファイルを開く")),
+                            {
+                                do_copy_img = true;
+                            }
+                            ui.end_row();
+                        });
+                    ui.add_space(4.0);
+                    if studio_button(
+                        ui,
+                        self.tr("Open File", "ファイルを開く"),
+                        ButtonKind::Secondary,
+                        Vec2::new(card_w, 28.0),
                     )
                     .on_hover_text("Ctrl+O")
                     .clicked()
-                {
-                    do_open = true;
-                }
-
-                self.render_tracking_section(ui, dialog, actions);
+                    {
+                        do_open = true;
+                    }
+                });
             });
 
         if do_copy_tsv {
@@ -368,24 +438,23 @@ impl MivioUi {
             }
             ui.add_space(10.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let jump_btn = egui::Button::new(
-                    RichText::new(if is_ja { "移動" } else { "Jump" })
-                        .strong()
-                        .color(theme::TEXT_ON_ACCENT),
+                if studio_button(
+                    ui,
+                    if is_ja { "移動" } else { "Jump" },
+                    ButtonKind::Primary,
+                    Vec2::new(82.0, 28.0),
                 )
-                .fill(theme::ACCENT_PRIMARY)
-                .stroke(Stroke::NONE)
-                .rounding(Rounding::same(theme::RADIUS_CONTROL))
-                .min_size(Vec2::new(80.0, 28.0));
-                if ui.add(jump_btn).clicked() {
+                .clicked()
+                {
                     submit = true;
                 }
-                if ui
-                    .add(
-                        ghost_button(if is_ja { "キャンセル" } else { "Cancel" })
-                            .min_size(Vec2::new(80.0, 28.0)),
-                    )
-                    .clicked()
+                if studio_button(
+                    ui,
+                    if is_ja { "キャンセル" } else { "Cancel" },
+                    ButtonKind::Ghost,
+                    Vec2::new(82.0, 28.0),
+                )
+                .clicked()
                 {
                     close = true;
                 }
