@@ -1,4 +1,4 @@
-use super::{AppPhase, AppState, WorkerAction, REPEAT_INTERVAL_MS};
+use super::{AppPhase, AppState, PlaybackSpeed, WorkerAction, REPEAT_INTERVAL_MS};
 
 impl AppState {
     pub fn step(&mut self, delta: i64) -> Option<WorkerAction> {
@@ -97,6 +97,30 @@ impl AppState {
         }
     }
 
+    pub fn set_playback_speed(&mut self, speed: PlaybackSpeed, now_ms: u64) {
+        self.playback_speed = speed;
+        if let AppPhase::Ready { session, .. } = &mut self.phase {
+            if session.is_playing {
+                session.play_anchor_wall_ms = Some(now_ms);
+                session.play_anchor_pts = session
+                    .index
+                    .entry(session.displayed_frame)
+                    .map(|e| e.pts)
+                    .or_else(|| Some(session.index.first_pts()));
+            }
+        }
+    }
+
+    pub fn step_playback_speed(&mut self, faster: bool, now_ms: u64) -> PlaybackSpeed {
+        let next = if faster {
+            self.playback_speed.faster()
+        } else {
+            self.playback_speed.slower()
+        };
+        self.set_playback_speed(next, now_ms);
+        next
+    }
+
     pub fn set_t0(&mut self) {
         if let AppPhase::Ready { session, .. } = &mut self.phase {
             session.t0_frame = Some(session.displayed_frame);
@@ -159,9 +183,7 @@ impl AppState {
                     break;
                 };
                 let delta_pts = entry.pts.saturating_sub(anchor_pts);
-                let frame_due_ms = crate::time::Rational::from_pts_delta(delta_pts, tb)
-                    .and_then(|r| r.scale_round_half_away(1_000))
-                    .unwrap_or(0);
+                let frame_due_ms = self.playback_speed.due_wall_ms(delta_pts, tb).unwrap_or(0);
                 if frame_due_ms <= elapsed_ms {
                     due_idx = idx;
                 } else {

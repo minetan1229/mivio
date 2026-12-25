@@ -17,6 +17,96 @@ pub const MIN_SPLASH_MS: u64 = 2000;
 pub const TRANSITION_MS: u64 = 160;
 pub const REPEAT_INTERVAL_MS: u64 = 33;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlaybackSpeed {
+    X0_1,
+    X0_25,
+    X0_5,
+    X0_75,
+    #[default]
+    X1,
+    X1_5,
+    X2,
+    X4,
+}
+
+impl PlaybackSpeed {
+    pub const ALL: [Self; 8] = [
+        Self::X0_1,
+        Self::X0_25,
+        Self::X0_5,
+        Self::X0_75,
+        Self::X1,
+        Self::X1_5,
+        Self::X2,
+        Self::X4,
+    ];
+
+    pub const fn ratio(self) -> (u32, u32) {
+        match self {
+            Self::X0_1 => (1, 10),
+            Self::X0_25 => (1, 4),
+            Self::X0_5 => (1, 2),
+            Self::X0_75 => (3, 4),
+            Self::X1 => (1, 1),
+            Self::X1_5 => (3, 2),
+            Self::X2 => (2, 1),
+            Self::X4 => (4, 1),
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::X0_1 => "0.1x",
+            Self::X0_25 => "0.25x",
+            Self::X0_5 => "0.5x",
+            Self::X0_75 => "0.75x",
+            Self::X1 => "1x",
+            Self::X1_5 => "1.5x",
+            Self::X2 => "2x",
+            Self::X4 => "4x",
+        }
+    }
+
+    pub const fn is_normal(self) -> bool {
+        matches!(self, Self::X1)
+    }
+
+    pub const fn slower(self) -> Self {
+        match self {
+            Self::X0_1 => Self::X0_1,
+            Self::X0_25 => Self::X0_1,
+            Self::X0_5 => Self::X0_25,
+            Self::X0_75 => Self::X0_5,
+            Self::X1 => Self::X0_75,
+            Self::X1_5 => Self::X1,
+            Self::X2 => Self::X1_5,
+            Self::X4 => Self::X2,
+        }
+    }
+
+    pub const fn faster(self) -> Self {
+        match self {
+            Self::X0_1 => Self::X0_25,
+            Self::X0_25 => Self::X0_5,
+            Self::X0_5 => Self::X0_75,
+            Self::X0_75 => Self::X1,
+            Self::X1 => Self::X1_5,
+            Self::X1_5 => Self::X2,
+            Self::X2 => Self::X4,
+            Self::X4 => Self::X4,
+        }
+    }
+
+    pub fn due_wall_ms(self, delta_pts: i64, time_base: crate::time::Rational) -> Option<i128> {
+        let (speed_num, speed_den) = self.ratio();
+        let media_s = crate::time::Rational::from_pts_delta(delta_pts, time_base)?;
+        let num = media_s.num().checked_mul(i128::from(speed_den))?;
+        let den = media_s.den().checked_mul(i128::from(speed_num))?;
+        crate::time::Rational::new(num, den)?.scale_round_half_away(1_000)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoadPhase {
     OpeningContainer,
@@ -207,6 +297,7 @@ pub struct AppState {
     pub detail_panel_open: bool,
     pub status_notice: Option<String>,
     pub cache_budget_bytes: usize,
+    pub playback_speed: PlaybackSpeed,
 }
 
 impl AppState {
@@ -240,6 +331,7 @@ impl AppState {
             detail_panel_open: false,
             status_notice: None,
             cache_budget_bytes,
+            playback_speed: PlaybackSpeed::X1,
         }
     }
 
@@ -270,11 +362,11 @@ impl AppState {
                 };
                 let next_pts = session.index.entry(next_idx).map(|e| e.pts)?;
                 let delta_pts = next_pts.saturating_sub(anchor_pts);
-                let due_ms =
-                    crate::time::Rational::from_pts_delta(delta_pts, session.index.time_base())
-                        .and_then(|r| r.scale_round_half_away(1_000))
-                        .map(|ms| ms.max(0) as u64)
-                        .unwrap_or(16);
+                let due_ms = self
+                    .playback_speed
+                    .due_wall_ms(delta_pts, session.index.time_base())
+                    .map(|ms| ms.max(0) as u64)
+                    .unwrap_or(16);
                 let elapsed = now_ms.saturating_sub(anchor_wall);
                 let rem = due_ms.saturating_sub(elapsed);
                 Some(rem.clamp(2, 16))

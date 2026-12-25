@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use egui::{Event, Key, Vec2};
 use mivio_core::ports::{ClipboardPort, FileDialogPort};
-use mivio_core::state::{AppPhase, WorkerAction};
+use mivio_core::state::{AppPhase, PlaybackSpeed, WorkerAction};
 
 use super::{MivioUi, ToolMode, ZoomMode, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP_FACTOR};
 
@@ -142,6 +142,20 @@ impl MivioUi {
             if let Some(action) = self.state.toggle_play(now_ms) {
                 actions.push(action);
             }
+        }
+
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::OpenBracket)) {
+            let next = self.state.step_playback_speed(false, now_ms);
+            let prefix = self.tr("Speed", "再生速度");
+            self.state.status_notice = Some(format!("{prefix}: {}", next.label()));
+        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::CloseBracket)) {
+            let next = self.state.step_playback_speed(true, now_ms);
+            let prefix = self.tr("Speed", "再生速度");
+            self.state.status_notice = Some(format!("{prefix}: {}", next.label()));
+        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Backslash)) {
+            self.state.set_playback_speed(PlaybackSpeed::X1, now_ms);
+            let prefix = self.tr("Speed", "再生速度");
+            self.state.status_notice = Some(format!("{prefix}: {}", PlaybackSpeed::X1.label()));
         }
 
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab))

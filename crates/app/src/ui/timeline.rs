@@ -1,6 +1,6 @@
 use egui::{Align, Frame, Layout, Margin, Pos2, Rect, Rounding, Sense, Stroke, Vec2};
 use mivio_core::index::AnomalyFlag;
-use mivio_core::state::{AppPhase, WorkerAction};
+use mivio_core::state::{AppPhase, PlaybackSpeed, WorkerAction};
 
 use crate::theme;
 
@@ -291,6 +291,8 @@ impl MivioUi {
         let mut clear_t0 = false;
         let mut jump_t0 = false;
         let mut open_jump = false;
+        let current_speed = self.state.playback_speed;
+        let mut selected_speed: Option<PlaybackSpeed> = None;
 
         let compact = ui.ctx().screen_rect().width() < theme::COMPACT_WIDTH_THRESHOLD;
         let icon_btn_size = Vec2::new(30.0, 28.0);
@@ -474,6 +476,95 @@ impl MivioUi {
                     {
                         open_jump = true;
                     }
+
+                    ui.add_space(6.0);
+
+                    let speed_label = current_speed.label();
+                    let speed_is_custom = !current_speed.is_normal();
+                    let speed_font = if speed_is_custom {
+                        super::components::resolve_font(ui.ctx(), theme::mono_bold_font_id(12.0))
+                    } else {
+                        egui::FontId::new(12.0, egui::FontFamily::Monospace)
+                    };
+                    let speed_text_w = ui.fonts(|f| {
+                        f.layout_no_wrap(
+                            speed_label.to_owned(),
+                            speed_font.clone(),
+                            theme::TEXT_PRIMARY,
+                        )
+                        .size()
+                        .x
+                    });
+                    let speed_btn_w = (speed_text_w + 18.0).max(48.0);
+                    let (speed_rect, speed_resp) =
+                        ui.allocate_exact_size(Vec2::new(speed_btn_w, 28.0), Sense::click());
+                    let popup_id = ui.make_persistent_id("mivio_playback_speed_popup");
+                    let popup_open = ui.memory(|m| m.is_popup_open(popup_id));
+                    if ui.is_rect_visible(speed_rect) {
+                        let fill = if speed_is_custom || popup_open {
+                            theme::BG_ACTIVE
+                        } else if speed_resp.hovered() {
+                            theme::BG_HOVER
+                        } else {
+                            theme::BG_CONTROL
+                        };
+                        let stroke = if speed_is_custom || popup_open || speed_resp.hovered() {
+                            Stroke::new(1.0_f32, theme::BORDER_STRONG)
+                        } else {
+                            Stroke::new(1.0_f32, theme::BORDER_SUBTLE)
+                        };
+                        let fg = if speed_is_custom || popup_open || speed_resp.hovered() {
+                            theme::TEXT_PURE_WHITE
+                        } else {
+                            theme::TEXT_PRIMARY
+                        };
+                        ui.painter().rect(
+                            speed_rect,
+                            Rounding::same(theme::RADIUS_CONTROL),
+                            fill,
+                            stroke,
+                        );
+                        draw_centered_label(
+                            ui.painter(),
+                            speed_rect,
+                            speed_label,
+                            speed_font,
+                            fg,
+                            false,
+                        );
+                    }
+                    let speed_resp = speed_resp.on_hover_text(self.tr(
+                        "Playback speed ([ / ] to adjust, \\ to reset, right-click for 1x)",
+                        "再生速度 ([ / ] で変更・\\ または右クリックで 1x)",
+                    ));
+                    if speed_resp.clicked() {
+                        ui.memory_mut(|m| m.toggle_popup(popup_id));
+                    } else if speed_resp.secondary_clicked() {
+                        selected_speed = Some(PlaybackSpeed::X1);
+                    }
+                    egui::popup::popup_above_or_below_widget(
+                        ui,
+                        popup_id,
+                        &speed_resp,
+                        egui::AboveOrBelow::Above,
+                        egui::PopupCloseBehavior::CloseOnClick,
+                        |ui| {
+                            ui.set_min_width(76.0);
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            for preset in PlaybackSpeed::ALL.into_iter().rev() {
+                                let kind = if preset == current_speed {
+                                    ButtonKind::ActiveToggle
+                                } else {
+                                    ButtonKind::Ghost
+                                };
+                                if studio_button(ui, preset.label(), kind, Vec2::new(76.0, 24.0))
+                                    .clicked()
+                                {
+                                    selected_speed = Some(preset);
+                                }
+                            }
+                        },
+                    );
                 });
             },
         );
@@ -506,6 +597,9 @@ impl MivioUi {
         }
         if open_jump {
             self.open_jump_modal();
+        }
+        if let Some(speed) = selected_speed {
+            self.state.set_playback_speed(speed, now_ms);
         }
     }
 }

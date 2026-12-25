@@ -338,3 +338,134 @@ fn playback_60fps_anchor_sync_avoids_half_speed_drift() {
         panic!("expected Ready");
     }
 }
+
+#[test]
+fn playback_speed_scales_progression_and_reanchors_mid_play() {
+    let tb = Rational::new(1, 60000).unwrap();
+    let packets: Vec<RawPacketMeta> = (0..120)
+        .map(|i| RawPacketMeta {
+            pts: Some(i * 1000),
+            dts: Some(i * 1000),
+            duration: Some(1000),
+            is_keyframe: i % 10 == 0,
+            pkt_pos: Some(0),
+            pkt_size: 256,
+        })
+        .collect();
+    let index = Arc::new(FrameIndexTable::from_packets(tb, &packets).unwrap());
+
+    let run_at_speed = |speed: super::PlaybackSpeed, ticks: u64| -> usize {
+        let mut state = AppState::with_cache_budget(0, Some(PathBuf::from("60fps.mp4")), 65536);
+        let _ = state.handle_bg_event(BgEvent::ConfigLoaded, 10);
+        let _ = state.handle_bg_event(BgEvent::FfmpegInitOk, 20);
+        let gen_id = state.active_generation_id;
+        let _ = state.handle_bg_event(
+            BgEvent::LoadComplete {
+                generation_id: gen_id,
+                metadata: Box::new(sample_meta()),
+                index: index.clone(),
+                frame0: frame(0, 64),
+            },
+            30,
+        );
+        let _ = state.tick(MIN_SPLASH_MS);
+        let _ = state.tick(MIN_SPLASH_MS + TRANSITION_MS);
+        let start_ms = MIN_SPLASH_MS + TRANSITION_MS + 100;
+        state.set_playback_speed(speed, start_ms);
+        let _ = state.toggle_play(start_ms);
+        for tick_i in 1..=ticks {
+            let now = start_ms + tick_i * 16;
+            let actions = state.tick(now);
+            for act in actions {
+                if let WorkerAction::DecodeTarget {
+                    generation_id,
+                    target_index,
+                    ..
+                } = act
+                {
+                    let _ = state.handle_bg_event(
+                        BgEvent::FrameDecoded {
+                            generation_id,
+                            target_index,
+                            frames: vec![frame(target_index, 64)],
+                        },
+                        now,
+                    );
+                }
+            }
+        }
+        match &state.phase {
+            AppPhase::Ready { session, .. } => session.displayed_frame,
+            _ => panic!("expected Ready"),
+        }
+    };
+
+    let half_frames = run_at_speed(super::PlaybackSpeed::X0_5, 62);
+    assert!(
+        (28..=32).contains(&half_frames),
+        "expected ~30 frames at 0.5x over ~1s, got {half_frames}"
+    );
+
+    let double_frames = run_at_speed(super::PlaybackSpeed::X2, 31);
+    assert!(
+        (56..=62).contains(&double_frames),
+        "expected ~60 frames at 2x over ~0.5s, got {double_frames}"
+    );
+
+    let mut state = AppState::with_cache_budget(0, Some(PathBuf::from("60fps.mp4")), 65536);
+    let _ = state.handle_bg_event(BgEvent::ConfigLoaded, 10);
+    let _ = state.handle_bg_event(BgEvent::FfmpegInitOk, 20);
+    let gen_id = state.active_generation_id;
+    let _ = state.handle_bg_event(
+        BgEvent::LoadComplete {
+            generation_id: gen_id,
+            metadata: Box::new(sample_meta()),
+            index,
+            frame0: frame(0, 64),
+        },
+        30,
+    );
+    let _ = state.tick(MIN_SPLASH_MS);
+    let _ = state.tick(MIN_SPLASH_MS + TRANSITION_MS);
+    let t0 = MIN_SPLASH_MS + TRANSITION_MS + 100;
+    let _ = state.toggle_play(t0);
+    for tick_i in 1..=30u64 {
+        let now = t0 + tick_i * 16;
+        for act in state.tick(now) {
+            if let WorkerAction::DecodeTarget {
+                generation_id,
+                target_index,
+                ..
+            } = act
+            {
+                let _ = state.handle_bg_event(
+                    BgEvent::FrameDecoded {
+                        generation_id,
+                        target_index,
+                        frames: vec![frame(target_index, 64)],
+                    },
+                    now,
+                );
+            }
+        }
+    }
+    let mid_time = t0 + 30 * 16;
+    let frame_at_switch = match &state.phase {
+        AppPhase::Ready { session, .. } => session.displayed_frame,
+        _ => panic!("expected Ready"),
+    };
+    state.set_playback_speed(super::PlaybackSpeed::X0_25, mid_time);
+    let _ = state.tick(mid_time + 16);
+    if let AppPhase::Ready { session, .. } = &state.phase {
+        assert_eq!(session.displayed_frame, frame_at_switch);
+        assert_eq!(session.play_anchor_wall_ms, Some(mid_time));
+    } else {
+        panic!("expected Ready");
+    }
+
+    assert_eq!(
+        super::PlaybackSpeed::X0_1.slower(),
+        super::PlaybackSpeed::X0_1
+    );
+    assert_eq!(super::PlaybackSpeed::X4.faster(), super::PlaybackSpeed::X4);
+}

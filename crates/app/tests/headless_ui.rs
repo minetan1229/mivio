@@ -833,3 +833,80 @@ fn tracking_panel_auto_snap_toggle_disables_candidate_proposal() {
         panic!("expected Ready phase");
     }
 }
+
+#[test]
+fn playback_speed_shortcuts_adjust_and_reset_cleanly() {
+    let mut h = Harness::boot_to_ready();
+    assert_eq!(
+        h.ui.state.playback_speed,
+        mivio_core::state::PlaybackSpeed::X1
+    );
+
+    let _ = h.step(
+        MIN_SPLASH_MS + TRANSITION_MS + 100,
+        [1280.0, 760.0],
+        vec![Event::Key {
+            key: Key::OpenBracket,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+        vec![],
+    );
+    assert_eq!(
+        h.ui.state.playback_speed,
+        mivio_core::state::PlaybackSpeed::X0_75
+    );
+
+    let _ = h.step(
+        MIN_SPLASH_MS + TRANSITION_MS + 120,
+        [1280.0, 760.0],
+        vec![Event::Key {
+            key: Key::CloseBracket,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+        vec![],
+    );
+    assert_eq!(
+        h.ui.state.playback_speed,
+        mivio_core::state::PlaybackSpeed::X1
+    );
+
+    let _ = h.step(
+        MIN_SPLASH_MS + TRANSITION_MS + 140,
+        [1280.0, 760.0],
+        vec![Event::Key {
+            key: Key::CloseBracket,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+        vec![],
+    );
+    assert_eq!(
+        h.ui.state.playback_speed,
+        mivio_core::state::PlaybackSpeed::X1_5
+    );
+
+    let _ = h.step(
+        MIN_SPLASH_MS + TRANSITION_MS + 160,
+        [1280.0, 760.0],
+        vec![Event::Key {
+            key: Key::Backslash,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+        vec![],
+    );
+    assert_eq!(
+        h.ui.state.playback_speed,
+        mivio_core::state::PlaybackSpeed::X1
+    );
+}
