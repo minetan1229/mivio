@@ -2,6 +2,16 @@
 
 All notable changes to `mivio` are documented in this file.
 
+## [1.2.7] - 2026-12-25
+
+### Fixed
+
+- **Auto-Update HTTPS TLS Backend (`native-tls`)**: Explicitly configured `native_tls::TlsConnector` on `ureq::AgentBuilder` in `crates/app/src/updater.rs`. Previously, `ureq` with `default-features = false, features = ["native-tls"]` fell back to `NoTlsConfig` and failed every HTTPS request silently with `UnknownScheme`.
+
+### Added
+
+- **Debug Mode & Console-Attached `mivio-debug.exe`**: Added a dedicated `mivio-debug.exe` binary (bundled in both `mivio-windows-x64-setup.exe` with a Start Menu shortcut and `mivio-windows-x64.zip`) plus `--debug` and `--check-update` CLI flags. Debug mode streams live update/TLS/boot logs to stdout/stderr and `%LOCALAPPDATA%\mivio\debug.log`, and adds an in-app **Debug** diagnostics modal with HTTP status, latency, exact error reporting, manual **Check Now** trigger, and 1-click log copy.
+
 ## [1.2.6] - 2026-12-24
 
 ### Fixed

@@ -11,7 +11,7 @@ use crate::cfr_quality::{evaluate_cfr_quality, CfrQualityReport, DEFAULT_CFR_TOL
 use crate::index::FrameIndexTable;
 use crate::ports::{DecodeError, VideoMetadata};
 use crate::tracking::TrackingSession;
-use crate::update::UpdateReleaseInfo;
+use crate::update::{UpdateCheckStatus, UpdateReleaseInfo};
 
 pub const MIN_SPLASH_MS: u64 = 2000;
 pub const TRANSITION_MS: u64 = 160;
@@ -49,6 +49,7 @@ pub enum BgEvent {
     FontsLoaded(Option<(String, Vec<u8>)>),
     StatusNotice(String),
     UpdateAvailable(UpdateReleaseInfo),
+    UpdateCheckFinished(UpdateCheckStatus),
     UpdateLaunched(PathBuf),
     UpdateFailed(String),
     LoadProgress {
@@ -100,6 +101,7 @@ pub enum WorkerAction {
         path: PathBuf,
         content: String,
     },
+    CheckForUpdates,
     InstallUpdate(UpdateReleaseInfo),
 }
 

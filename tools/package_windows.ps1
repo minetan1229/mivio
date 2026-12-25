@@ -17,11 +17,12 @@ function Invoke-CleanSmokeCheck {
     [Parameter(Mandatory = $true)]
     [string]$CleanPath,
     [Parameter(Mandatory = $true)]
-    [string]$Label
+    [string]$Label,
+    [string]$BinaryName = "mivio.exe"
   )
 
   $psi = New-Object System.Diagnostics.ProcessStartInfo
-  $psi.FileName = Join-Path $TargetDir "mivio.exe"
+  $psi.FileName = Join-Path $TargetDir $BinaryName
   $psi.Arguments = "--check-ffmpeg"
   $psi.WorkingDirectory = $TargetDir
   $psi.UseShellExecute = $false
@@ -55,6 +56,7 @@ New-Item -ItemType Directory -Path $licensesDir -Force | Out-Null
 New-Item -ItemType Directory -Path $distDir -Force | Out-Null
 
 Copy-Item "target\release\mivio.exe" $stage
+Copy-Item "target\release\mivio-debug.exe" $stage
 Copy-Item "LICENSE" $stage
 Copy-Item "THIRD_PARTY_NOTICES" $stage
 Copy-Item "licenses\*" $licensesDir -Recurse -Force
@@ -90,6 +92,7 @@ Expand-Archive -Path $zipOut -DestinationPath $smokeDir -Force
 $ffmpegBin = Join-Path $FfmpegDir "bin"
 $cleanPath = ($env:PATH -split ';' | Where-Object { $_ -and ($_ -ne $ffmpegBin) }) -join ';'
 Invoke-CleanSmokeCheck -TargetDir $smokeDir -CleanPath $cleanPath -Label "Portable ZIP clean-environment"
+Invoke-CleanSmokeCheck -TargetDir $smokeDir -CleanPath $cleanPath -Label "Portable ZIP debug binary clean-environment" -BinaryName "mivio-debug.exe"
 
 $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
 $isccPath = if ($isccCmd) {
@@ -124,12 +127,13 @@ $installProc = Start-Process -FilePath $setupOut -ArgumentList @(
 if ($installProc.ExitCode -ne 0) {
   throw "Silent installer smoke test failed (exit $($installProc.ExitCode))"
 }
-foreach ($required in @("mivio.exe", "LICENSE", "THIRD_PARTY_NOTICES", "licenses\COPYING.LGPLv3", "licenses\COPYING.GPLv3", "licenses\THIRD_PARTY_RUST_LICENSES.txt")) {
+foreach ($required in @("mivio.exe", "mivio-debug.exe", "LICENSE", "THIRD_PARTY_NOTICES", "licenses\COPYING.LGPLv3", "licenses\COPYING.GPLv3", "licenses\THIRD_PARTY_RUST_LICENSES.txt")) {
   if (-not (Test-Path (Join-Path $installerSmokeDir $required))) {
     throw "Installed file missing after Inno Setup install: $required"
   }
 }
 Invoke-CleanSmokeCheck -TargetDir $installerSmokeDir -CleanPath $cleanPath -Label "Installer clean-environment"
+Invoke-CleanSmokeCheck -TargetDir $installerSmokeDir -CleanPath $cleanPath -Label "Installer debug binary clean-environment" -BinaryName "mivio-debug.exe"
 
 $uninstaller = Join-Path $installerSmokeDir "unins000.exe"
 if (Test-Path $uninstaller) {

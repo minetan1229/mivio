@@ -48,6 +48,7 @@ Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs c
 
 [Icons]
 Name: "{autoprograms}\mivio"; Filename: "{app}\mivio.exe"
+Name: "{autoprograms}\mivio (Debug)"; Filename: "{app}\mivio-debug.exe"
 Name: "{autodesktop}\mivio"; Filename: "{app}\mivio.exe"; Tasks: desktopicon
 
 [UninstallDelete]

@@ -26,7 +26,7 @@ use mivio_core::sidecar_json::{
 };
 use mivio_core::snap::{suggest_next_center, DEFAULT_SNAP_ROI_RADIUS_PX};
 use mivio_core::state::{AppPhase, AppState, BgEvent, WorkerAction};
-use mivio_core::update::UpdateReleaseInfo;
+use mivio_core::update::{UpdateCheckStatus, UpdateReleaseInfo};
 
 use crate::adapters::PersistedPrefs;
 use crate::theme;
@@ -133,6 +133,10 @@ pub struct MivioUi {
     pub update_modal_open: bool,
     pub update_downloading: bool,
     pub update_error: Option<String>,
+    pub debug_mode: bool,
+    pub debug_modal_open: bool,
+    pub update_check_in_progress: bool,
+    pub last_update_check: Option<UpdateCheckStatus>,
 }
 
 impl MivioUi {
@@ -189,6 +193,10 @@ impl MivioUi {
             update_modal_open: false,
             update_downloading: false,
             update_error: None,
+            debug_mode: false,
+            debug_modal_open: false,
+            update_check_in_progress: false,
+            last_update_check: None,
         }
     }
 
@@ -216,6 +224,14 @@ impl MivioUi {
                 }
                 BgEvent::UpdateAvailable(info) => {
                     self.available_update = Some(info);
+                    continue;
+                }
+                BgEvent::UpdateCheckFinished(status) => {
+                    self.update_check_in_progress = false;
+                    if let Some(info) = status.available.clone() {
+                        self.available_update = Some(info);
+                    }
+                    self.last_update_check = Some(status);
                     continue;
                 }
                 BgEvent::UpdateLaunched(path) => {
@@ -298,6 +314,9 @@ impl MivioUi {
         }
         if self.update_modal_open {
             self.render_update_modal(ctx, &mut actions);
+        }
+        if self.debug_modal_open {
+            self.render_debug_modal(ctx, &mut actions, clipboard);
         }
 
         if self.state.status_notice != self.last_notice_text {
@@ -807,6 +826,45 @@ impl MivioUi {
                             self.prefs.language = self.prefs.language.toggle();
                         }
 
+                        if self.debug_mode {
+                            let has_err = self
+                                .last_update_check
+                                .as_ref()
+                                .and_then(|s| s.error.as_ref())
+                                .is_some();
+                            let dbg_text_color = if has_err {
+                                theme::STATUS_ERR
+                            } else if self.debug_modal_open {
+                                theme::ACCENT_PRIMARY
+                            } else {
+                                theme::STATUS_WARN
+                            };
+                            let dbg_btn = egui::Button::new(
+                                RichText::new("Debug")
+                                    .small()
+                                    .strong()
+                                    .color(dbg_text_color),
+                            )
+                            .fill(if self.debug_modal_open {
+                                theme::ACCENT_TINT
+                            } else {
+                                theme::BG_CONTROL
+                            })
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+                            .rounding(Rounding::same(theme::RADIUS_PILL));
+                            if ui
+                                .add(dbg_btn)
+                                .on_hover_text(self.tr(
+                                    "Open Debug & Update Diagnostics",
+                                    "デバッグ・更新診断パネルを開く",
+                                ))
+                                .clicked()
+                            {
+                                self.debug_modal_open = !self.debug_modal_open;
+                            }
+                            ui.add_space(4.0);
+                        }
+
                         if let Some(info) = &self.available_update {
                             let label = if self.update_downloading {
                                 self.tr("Updating...", "更新中...").to_string()
@@ -890,6 +948,204 @@ impl MivioUi {
                 });
             });
     }
+    fn render_debug_modal(
+        &mut self,
+        ctx: &egui::Context,
+        actions: &mut Vec<WorkerAction>,
+        clipboard: &mut dyn ClipboardPort,
+    ) {
+        let mut open = self.debug_modal_open;
+        let mut recheck_clicked = false;
+        let mut copy_clicked = false;
+        let is_ja = self.prefs.language.is_ja();
+        let title = if is_ja {
+            "デバッグ診断"
+        } else {
+            "Debug Diagnostics"
+        };
+        let log_lines = crate::debug_log::recent_lines();
+        let cache_mib = self.state.cache_budget_bytes / (1024 * 1024);
+        let log_path = crate::debug_log::log_file_path();
+
+        egui::Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(520.0)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "mivio v{}  ·  TLS: {}  ·  Cache: {} MiB",
+                        env!("CARGO_PKG_VERSION"),
+                        crate::updater::TLS_BACKEND_LABEL,
+                        cache_mib
+                    ))
+                    .monospace()
+                    .small()
+                    .color(theme::TEXT_PRIMARY),
+                );
+                ui.label(
+                    RichText::new(format!("Log: {}", log_path.display()))
+                        .monospace()
+                        .small()
+                        .color(theme::TEXT_SECONDARY),
+                );
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(if is_ja {
+                            "アップデート確認 (GitHub Releases)"
+                        } else {
+                            "Update Check (GitHub Releases)"
+                        })
+                        .strong()
+                        .color(theme::TEXT_PRIMARY),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let btn_label = if self.update_check_in_progress {
+                            if is_ja {
+                                "確認中..."
+                            } else {
+                                "Checking..."
+                            }
+                        } else if is_ja {
+                            "今すぐ再確認"
+                        } else {
+                            "Check Now"
+                        };
+                        if ui
+                            .add_enabled(
+                                !self.update_check_in_progress,
+                                egui::Button::new(btn_label),
+                            )
+                            .clicked()
+                        {
+                            recheck_clicked = true;
+                        }
+                    });
+                });
+
+                ui.add_space(4.0);
+                if let Some(status) = &self.last_update_check {
+                    let http_str = status
+                        .http_status
+                        .map(|c| format!("HTTP {c}"))
+                        .unwrap_or_else(|| "HTTP --".to_string());
+                    let tag_str = status.latest_tag.as_deref().unwrap_or("--");
+                    ui.label(
+                        RichText::new(format!(
+                            "{http_str}  ·  {} ms  ·  latest: {tag_str}",
+                            status.elapsed_ms
+                        ))
+                        .monospace()
+                        .small()
+                        .color(theme::TEXT_SECONDARY),
+                    );
+                    if let Some(err) = &status.error {
+                        ui.label(
+                            RichText::new(format!("ERROR: {err}"))
+                                .monospace()
+                                .small()
+                                .color(theme::STATUS_ERR),
+                        );
+                    } else if let Some(info) = &status.available {
+                        ui.label(
+                            RichText::new(if is_ja {
+                                format!("新バージョン検知: {}", info.tag)
+                            } else {
+                                format!("Update detected: {}", info.tag)
+                            })
+                            .small()
+                            .color(theme::ACCENT_PRIMARY),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new(if is_ja {
+                                "最新バージョンです (fetch 成功)"
+                            } else {
+                                "Up to date (fetch succeeded)"
+                            })
+                            .small()
+                            .color(theme::TEXT_SECONDARY),
+                        );
+                    }
+                } else {
+                    ui.label(
+                        RichText::new(if is_ja { "確認中..." } else { "Checking..." })
+                            .small()
+                            .color(theme::TEXT_SECONDARY),
+                    );
+                }
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(if is_ja {
+                            "デバッグログ"
+                        } else {
+                            "Debug Log"
+                        })
+                        .strong()
+                        .color(theme::TEXT_PRIMARY),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .button(if is_ja {
+                                "ログをコピー"
+                            } else {
+                                "Copy Log"
+                            })
+                            .clicked()
+                        {
+                            copy_clicked = true;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical()
+                    .max_height(200.0)
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        for line in &log_lines {
+                            ui.label(
+                                RichText::new(line)
+                                    .monospace()
+                                    .small()
+                                    .color(theme::TEXT_SECONDARY),
+                            );
+                        }
+                    });
+            });
+
+        self.debug_modal_open = open;
+        if recheck_clicked {
+            self.update_check_in_progress = true;
+            actions.push(WorkerAction::CheckForUpdates);
+        }
+        if copy_clicked {
+            let joined = log_lines.join(
+                "
+",
+            );
+            let _ = clipboard.set_text(&joined);
+            self.state.status_notice = Some(
+                if is_ja {
+                    "デバッグログをコピーしました"
+                } else {
+                    "Copied debug log"
+                }
+                .to_string(),
+            );
+        }
+    }
+
     fn render_update_modal(&mut self, ctx: &egui::Context, actions: &mut Vec<WorkerAction>) {
         let Some(info) = self.available_update.clone() else {
             self.update_modal_open = false;

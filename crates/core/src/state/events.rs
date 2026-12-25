@@ -58,6 +58,7 @@ impl AppState {
             }
             BgEvent::FontsLoaded(_)
             | BgEvent::UpdateAvailable(_)
+            | BgEvent::UpdateCheckFinished(_)
             | BgEvent::UpdateLaunched(_)
             | BgEvent::UpdateFailed(_) => {}
             BgEvent::StatusNotice(msg) => {

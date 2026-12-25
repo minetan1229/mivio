@@ -103,7 +103,7 @@ jobs:
         run: |
           ffmpeg -version
           cargo test --workspace
-          cargo build --release -p mivio
+          cargo build --release -p mivio --bins
       - name: Stage Windows portable ZIP, installer, smoke-check, FFmpeg source, and SHA256SUMS
         shell: pwsh
         run: |
@@ -117,8 +117,8 @@ jobs:
           @(
             "## Windows Downloads"
             ""
-            "- **Installer**: ``mivio-windows-x64-setup.exe`` (recommended; installs ``mivio.exe``, FFmpeg LGPL v3.0 DLLs, and all license notices; no VC++ Redistributable required)"
-            "- **Portable ZIP**: ``mivio-windows-x64.zip`` (extract all files into one folder and run ``mivio.exe``; no VC++ Redistributable required)"
+            "- **Installer**: ``mivio-windows-x64-setup.exe`` (recommended; installs ``mivio.exe``, console-attached ``mivio-debug.exe``, FFmpeg LGPL v3.0 DLLs, and all license notices; no VC++ Redistributable required)"
+            "- **Portable ZIP**: ``mivio-windows-x64.zip`` (extract all files into one folder and run ``mivio.exe`` or ``mivio-debug.exe``; no VC++ Redistributable required)"
             "- **Checksums**: ``SHA256SUMS.txt``"
             ""
             "## License & Third-Party Source"

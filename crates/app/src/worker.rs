@@ -31,6 +31,7 @@ enum WorkerCommand {
         path: PathBuf,
         content: String,
     },
+    CheckForUpdates,
     InstallUpdate(UpdateReleaseInfo),
     Shutdown,
 }
@@ -98,6 +99,7 @@ impl WorkerHandle {
             WorkerAction::SaveTrackingJson { path, content } => {
                 WorkerCommand::SaveTrackingJson { path, content }
             }
+            WorkerAction::CheckForUpdates => WorkerCommand::CheckForUpdates,
             WorkerAction::InstallUpdate(info) => WorkerCommand::InstallUpdate(info),
         };
         let _ = self.tx.send(cmd);
@@ -126,6 +128,21 @@ impl Drop for WorkerHandle {
     }
 }
 
+fn spawn_update_check(upd_tx: mpsc::Sender<BgEvent>, upd_ctx: egui::Context, cleanup_stale: bool) {
+    let _ = thread::Builder::new()
+        .name("mivio-update-check".to_string())
+        .spawn(move || {
+            if cleanup_stale {
+                crate::updater::cleanup_stale_installers();
+            }
+            let status = crate::updater::check_latest_release_detailed(env!("CARGO_PKG_VERSION"));
+            if let Some(info) = status.available.clone() {
+                send_event(&upd_tx, &upd_ctx, BgEvent::UpdateAvailable(info));
+            }
+            send_event(&upd_tx, &upd_ctx, BgEvent::UpdateCheckFinished(status));
+        });
+}
+
 fn send_event(tx: &mpsc::Sender<BgEvent>, ctx: &egui::Context, event: BgEvent) {
     let _ = tx.send(event);
     ctx.request_repaint();
@@ -146,18 +163,10 @@ fn worker_loop(
                 send_event(&evt_tx, &ctx, BgEvent::FfmpegInitOk);
                 let font = crate::adapters::load_system_cjk_font();
                 send_event(&evt_tx, &ctx, BgEvent::FontsLoaded(font));
-                let upd_tx = evt_tx.clone();
-                let upd_ctx = ctx.clone();
-                let _ = thread::Builder::new()
-                    .name("mivio-update-check".to_string())
-                    .spawn(move || {
-                        crate::updater::cleanup_stale_installers();
-                        if let Some(info) =
-                            crate::updater::check_latest_release(env!("CARGO_PKG_VERSION"))
-                        {
-                            send_event(&upd_tx, &upd_ctx, BgEvent::UpdateAvailable(info));
-                        }
-                    });
+                spawn_update_check(evt_tx.clone(), ctx.clone(), true);
+            }
+            WorkerCommand::CheckForUpdates => {
+                spawn_update_check(evt_tx.clone(), ctx.clone(), false);
             }
             WorkerCommand::InstallUpdate(info) => {
                 let upd_tx = evt_tx.clone();

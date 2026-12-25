@@ -1651,13 +1651,14 @@ dependencies = [
 
 [[package]]
 name = "mivio"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "arboard",
  "eframe",
  "egui",
  "mivio-core",
  "mivio-decoder-ffmpeg",
+ "native-tls",
  "png 0.17.16",
  "rfd",
  "serde",
@@ -1669,11 +1670,11 @@ dependencies = [
 
 [[package]]
 name = "mivio-core"
-version = "1.2.6"
+version = "1.2.7"
 
 [[package]]
 name = "mivio-decoder-ffmpeg"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "cc",
  "mivio-core",

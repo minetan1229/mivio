@@ -39,6 +39,18 @@ pub struct UpdateReleaseInfo {
     pub release_url: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateCheckStatus {
+    pub current_version: String,
+    pub api_url: String,
+    pub tls_backend: String,
+    pub http_status: Option<u16>,
+    pub latest_tag: Option<String>,
+    pub elapsed_ms: u64,
+    pub available: Option<UpdateReleaseInfo>,
+    pub error: Option<String>,
+}
+
 pub const WINDOWS_INSTALLER_ASSET: &str = "mivio-windows-x64-setup.exe";
 pub const CHECKSUMS_ASSET: &str = "SHA256SUMS.txt";
 
