@@ -207,7 +207,8 @@ fn build_row_fields(
 }
 
 fn neutralize_formula_prefix(field: &str) -> String {
-    if field.starts_with(['=', '+', '-', '@']) {
+    let trimmed = field.trim_start_matches([' ', '\t', '\r', '\n']);
+    if trimmed.starts_with(['=', '+', '-', '@']) || field.starts_with(['\t', '\r']) {
         format!("'{field}")
     } else {
         field.to_string()

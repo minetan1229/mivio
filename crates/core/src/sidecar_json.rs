@@ -408,7 +408,26 @@ pub fn format_tracking_sidecar_json(
         Some(k) => {
             out.push_str("  \"kinematics\": {\n");
             let _ = writeln!(out, "    \"t0_frame_index\": {},", k.t0_frame_index);
-            write_key_f64_nanos(&mut out, 4, "t0_pts_sec", k.t0_pts_sec, true);
+            let kin_t0_ticks = if payload.t0.frame_index == Some(k.t0_frame_index) {
+                payload.t0.pts_ticks
+            } else {
+                payload
+                    .tracking_points
+                    .iter()
+                    .find(|pt| pt.frame_index == k.t0_frame_index)
+                    .map(|pt| pt.pts_ticks)
+            };
+            if let Some(ticks) = kin_t0_ticks {
+                let s = format_pts_sec_nanos(
+                    ticks,
+                    payload.video.first_pts_ticks,
+                    tb,
+                    Some(k.t0_pts_sec),
+                )?;
+                let _ = writeln!(out, "    \"t0_pts_sec\": {s},");
+            } else {
+                write_key_f64_nanos(&mut out, 4, "t0_pts_sec", k.t0_pts_sec, true);
+            }
             let _ = writeln!(out, "    \"n_points\": {},", k.n_points);
             write_key_str(&mut out, 4, "flight_direction", k.flight_direction, true);
             write_key_opt_f64(&mut out, 4, "v0_mps", Some(k.v0_mps), true);

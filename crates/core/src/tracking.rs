@@ -194,13 +194,13 @@ pub fn evaluate_tracking_window_status(
     ordered.sort_by_key(|p| p.frame_index);
     let count = ordered.len();
 
-    if count < 4 {
+    if count < crate::kinematics::MIN_TRACKING_POINTS {
         return TrackingWindowStatus::Insufficient { count };
     }
-    if count <= 6 {
+    if count < crate::kinematics::RECOMMENDED_MIN_POINTS {
         return TrackingWindowStatus::LowDof { count };
     }
-    if count >= 14 {
+    if count > crate::kinematics::RECOMMENDED_MAX_POINTS {
         return TrackingWindowStatus::ExtendedForDownstream { count };
     }
 

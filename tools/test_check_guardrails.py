@@ -64,6 +64,24 @@ class TestGuardrails(unittest.TestCase):
             rules = sorted(v.rule for v in check_repository(root))
             self.assertEqual(rules, ["core_zero_dependencies", "no_egui_in_viewport_primitives"])
 
+    def test_flags_dotted_and_target_core_dependencies_and_ignores_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            core_cargo = root / "crates/core/Cargo.toml"
+            core_cargo.parent.mkdir(parents=True, exist_ok=True)
+            core_cargo.write_text(
+                '[package]\nname = "mivio-core"\n'
+                '[dependencies]\n# foo = "1.0"\n'
+                '[dependencies.serde]\nversion = "1.0"\n'
+                "[target.'cfg(unix)'.dependencies]\nlibc = \"0.2\"\n",
+                encoding="utf-8",
+            )
+            violations = check_repository(root)
+            dep_lines = [v.line for v in violations if v.rule == "core_zero_dependencies"]
+            self.assertNotIn(4, dep_lines)
+            self.assertIn(5, dep_lines)
+            self.assertIn(8, dep_lines)
+
 
 if __name__ == "__main__":
     unittest.main()

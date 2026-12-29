@@ -320,10 +320,12 @@ pub fn build_direction_overlay(
                     .map(|s| speed_px_per_s / s);
 
                 if angle_deg.is_finite() && speed_px_per_s.is_finite() {
-                    let text = match speed_mps {
-                        Some(v) if v.is_finite() => format!("{angle_deg:+.1}°  {v:.2} m/s"),
-                        _ => format!("{angle_deg:+.1}°  {speed_px_per_s:.0} px/s"),
+                    let angle_s = mivio_core::format_metrics::format_angle_deg(angle_deg);
+                    let speed_s = match speed_mps {
+                        Some(v) if v.is_finite() => mivio_core::format_metrics::format_speed_mps(v),
+                        _ => mivio_core::format_metrics::format_speed_px_per_s(speed_px_per_s),
                     };
+                    let text = format!("{angle_s}  {speed_s}");
                     pill_tag = Some(DirectionPillTag {
                         anchor: ScreenPt::new(tip.x + 8.0, tip.y - 8.0),
                         text,

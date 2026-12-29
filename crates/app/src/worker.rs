@@ -195,7 +195,7 @@ fn worker_loop(
             } => {
                 let hash_tx = evt_tx.clone();
                 let hash_ctx = ctx.clone();
-                let _ = thread::Builder::new()
+                if let Err(e) = thread::Builder::new()
                     .name("mivio-sha256".to_string())
                     .spawn(move || {
                         match crate::adapters::compute_file_sha256(&path, &cancel_token) {
@@ -222,12 +222,22 @@ fn worker_loop(
                                 }
                             }
                         }
-                    });
+                    })
+                {
+                    send_event(
+                        &evt_tx,
+                        &ctx,
+                        BgEvent::VideoSha256Failed {
+                            generation_id,
+                            error: format!("Failed to spawn SHA-256 worker: {e}"),
+                        },
+                    );
+                }
             }
             WorkerCommand::ExportBundle(req) => {
                 let exp_tx = evt_tx.clone();
                 let exp_ctx = ctx.clone();
-                let _ = thread::Builder::new()
+                if let Err(e) = thread::Builder::new()
                     .name("mivio-export".to_string())
                     .spawn(move || match execute_export_bundle(&req) {
                         Ok(()) => {
@@ -243,7 +253,14 @@ fn worker_loop(
                         Err(err) => {
                             send_event(&exp_tx, &exp_ctx, BgEvent::ExportBundleFailed(err));
                         }
-                    });
+                    })
+                {
+                    send_event(
+                        &evt_tx,
+                        &ctx,
+                        BgEvent::ExportBundleFailed(format!("Failed to spawn export worker: {e}")),
+                    );
+                }
             }
             WorkerCommand::InstallUpdate(info) => {
                 let upd_tx = evt_tx.clone();
@@ -496,7 +513,11 @@ fn execute_export_bundle(req: &ExportBundleRequest) -> Result<(), String> {
 
     let json_content = format_tracking_sidecar_json(&payload)
         .map_err(|e| format!("JSON serialization error: {e}"))?;
-    crate::adapters::write_atomic_file(&req.table_path, table_bytes)?;
-    crate::adapters::write_atomic_file(&req.json_path, json_content.as_bytes())?;
+    crate::adapters::write_atomic_pair(
+        &req.table_path,
+        table_bytes,
+        &req.json_path,
+        json_content.as_bytes(),
+    )?;
     Ok(())
 }

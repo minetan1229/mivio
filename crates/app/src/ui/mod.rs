@@ -148,6 +148,7 @@ pub struct MivioUi {
     pub calibration_length_input: String,
     calibration_input_focused: bool,
     identifier_input_focused: bool,
+    ime_composing: bool,
     pub session_id_input: String,
     pub slate_alias_input: String,
     pub export_modal_report: Option<ExportValidationReport>,
@@ -236,6 +237,7 @@ impl MivioUi {
             calibration_length_input: "1.00".to_string(),
             calibration_input_focused: false,
             identifier_input_focused: false,
+            ime_composing: false,
             session_id_input: String::new(),
             slate_alias_input: String::new(),
             export_modal_report: None,
@@ -563,10 +565,10 @@ impl MivioUi {
         dialog: &mut dyn FileDialogPort,
         actions: &mut Vec<WorkerAction>,
     ) {
+        let sid_nfc = crate::adapters::normalize_nfc(&self.session_id_input);
+        let alias_nfc = crate::adapters::normalize_nfc(&self.slate_alias_input);
         let report = match &self.state.phase {
-            AppPhase::Ready { session, .. } => {
-                session.validate_for_export(&self.session_id_input, &self.slate_alias_input)
-            }
+            AppPhase::Ready { session, .. } => session.validate_for_export(&sid_nfc, &alias_nfc),
             _ => return,
         };
         if !report.is_clean() {
@@ -734,7 +736,22 @@ impl MivioUi {
             .map(|r| r.num() as f64 / r.den() as f64)
             .unwrap_or(0.0);
         let t0 = mivio_core::tracking::resolve_t0(&session.index, session.t0_frame, &confirmed);
-        let placeholder_sha = "0".repeat(64);
+        let video_sha256 = match &session.video_sha256 {
+            VideoSha256Status::Ready(h) => h.clone(),
+            _ => {
+                let never_cancel = std::sync::atomic::AtomicBool::new(false);
+                crate::adapters::compute_file_sha256(&session.metadata.path, &never_cancel)
+                    .unwrap_or_else(|_| "0".repeat(64))
+            }
+        };
+        let nfc_sid = crate::adapters::normalize_nfc(&self.session_id_input);
+        let nfc_alias = crate::adapters::normalize_nfc(&self.slate_alias_input);
+        let session_id = mivio_core::identifier::validate_identifier(&nfc_sid)
+            .ok()
+            .flatten();
+        let slate_alias = mivio_core::identifier::validate_identifier(&nfc_alias)
+            .ok()
+            .flatten();
         let payload = SidecarExportPayload {
             exported_at_utc: &exported_at,
             producer: ProducerInfo {
@@ -750,14 +767,14 @@ impl MivioUi {
                 time_base_den: tb.den() as i64,
                 first_pts_ticks: session.index.first_pts(),
                 nominal_fps,
-                sha256: &placeholder_sha,
+                sha256: &video_sha256,
             },
             sar_num: session.metadata.sar_num,
             sar_den: session.metadata.sar_den,
             sar_status: session.metadata.sar_status,
             rotation_applied_to_points: true,
-            session_id: None,
-            slate_alias: None,
+            session_id: session_id.as_deref(),
+            slate_alias: slate_alias.as_deref(),
             t0,
             cfr_report: &session.cfr_report,
             calibration: session.tracking.calibration_spec(),
@@ -896,7 +913,7 @@ impl MivioUi {
             let screen_w = ctx.screen_rect().width();
             if self.state.detail_panel_open {
                 if screen_w < theme::OVERLAY_PANEL_THRESHOLD {
-                    self.render_detail_overlay(ctx, clipboard, dialog, actions);
+                    self.render_detail_overlay(ctx, now_ms, clipboard, dialog, actions);
                 } else {
                     egui::SidePanel::right("mivio_detail_panel")
                         .exact_width(theme::DETAIL_PANEL_WIDTH + theme::DETAIL_CARD_MARGIN * 2.0)
@@ -915,7 +932,9 @@ impl MivioUi {
                                 .inner_margin(Margin::same(14.0))
                                 .show(ui, |ui| {
                                     ui.set_min_height(ui.available_height());
-                                    self.render_detail_contents(ui, clipboard, dialog, actions);
+                                    self.render_detail_contents(
+                                        ui, now_ms, clipboard, dialog, actions,
+                                    );
                                 });
                         });
                 }

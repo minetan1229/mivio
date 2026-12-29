@@ -33,6 +33,7 @@ impl MivioUi {
     pub(super) fn render_tracking_section(
         &mut self,
         ui: &mut egui::Ui,
+        now_ms: u64,
         dialog: &mut dyn FileDialogPort,
         actions: &mut Vec<WorkerAction>,
     ) {
@@ -140,9 +141,20 @@ impl MivioUi {
             });
             ui.add_space(4.0);
             let mut id_focused = false;
-            let ime_active = ui
-                .ctx()
-                .input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))));
+            ui.ctx().input(|i| {
+                for e in &i.events {
+                    if let egui::Event::Ime(ime_ev) = e {
+                        match ime_ev {
+                            egui::ImeEvent::Preedit(s) => self.ime_composing = !s.is_empty(),
+                            egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled => {
+                                self.ime_composing = false;
+                            }
+                            egui::ImeEvent::Enabled => {}
+                        }
+                    }
+                }
+            });
+            let ime_active = self.ime_composing;
 
             ui.horizontal(|ui| {
                 ui.label(
@@ -248,7 +260,7 @@ impl MivioUi {
                     if let Some(scale) = cal_scale {
                         status_pill(
                             ui,
-                            &format!("{scale:.1} px/m"),
+                            &mivio_core::format_metrics::format_scale_px_per_m(scale),
                             theme::ACCENT_PRIMARY,
                             theme::ACCENT_TINT,
                             theme::BORDER_SUBTLE,
@@ -738,9 +750,11 @@ impl MivioUi {
             }
             if clear_cal {
                 session.tracking.clear_calibration();
+                session.last_undo = None;
             }
             if clear_floor {
                 session.tracking.clear_floor();
+                session.last_undo = None;
             }
             if let Some(h) = set_floor_horiz {
                 session.tracking.floor_horizontal_only = h;
@@ -753,17 +767,27 @@ impl MivioUi {
             }
             if confirm_cand {
                 let idx = session.displayed_frame;
-                if session.tracking.confirm_candidate(idx) {
-                    if let Some(frame) = session.current_frame.clone() {
-                        self.last_confirmed_frame_for_snap = Some(frame);
+                let has_candidate = session
+                    .tracking
+                    .sample(idx)
+                    .is_some_and(|s| s.candidate_px.is_some());
+                if has_candidate {
+                    session.record_undo_point(idx, format!("point #{idx}"));
+                    if session.tracking.confirm_candidate(idx) {
+                        session.recompute_cfr_report();
+                        if let Some(frame) = session.current_frame.clone() {
+                            self.last_confirmed_frame_for_snap = Some(frame);
+                        }
                     }
                 }
             }
             if let Some(idx) = remove_sample {
                 session.tracking.remove_sample(idx);
+                session.last_undo = None;
             }
             if clear_all_samples {
                 session.tracking.clear_samples();
+                session.last_undo = None;
                 self.last_snap_frame_key = None;
                 self.last_confirmed_frame_for_snap = None;
             }
@@ -774,7 +798,7 @@ impl MivioUi {
             }
         }
         if do_undo {
-            let _ = self.state.undo_last_action(0);
+            let _ = self.state.undo_last_action(now_ms);
         }
         if do_export_bundle {
             self.start_export_bundle(dialog, actions);
@@ -872,7 +896,7 @@ fn render_kinematics_hero(ui: &mut egui::Ui, kin: &KinematicsResult, is_ja: bool
             kv_row_colored(
                 ui,
                 "RMS",
-                &format!("{:.2} px", kin.fit_residual_px),
+                &mivio_core::format_metrics::format_residual_px(kin.fit_residual_px),
                 if kin.fit_residual_px <= 2.0 {
                     theme::ACCENT_PRIMARY
                 } else {

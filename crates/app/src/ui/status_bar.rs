@@ -30,7 +30,7 @@ impl MivioUi {
             .tracking
             .scale_px_per_m(session.metadata.sar_num, session.metadata.sar_den);
         let scale_text = match scale_opt {
-            Some(px_m) => format!("{px_m:.1} px/m"),
+            Some(px_m) => mivio_core::format_metrics::format_scale_px_per_m(px_m),
             None => self.tk(super::i18n::TextKey::StatusScaleUnset).to_string(),
         };
 
@@ -73,7 +73,9 @@ impl MivioUi {
             theme::STATUS_WARN
         };
 
-        let report = session.validate_for_export(&self.session_id_input, &self.slate_alias_input);
+        let sid_nfc = crate::adapters::normalize_nfc(&self.session_id_input);
+        let alias_nfc = crate::adapters::normalize_nfc(&self.slate_alias_input);
+        let report = session.validate_for_export(&sid_nfc, &alias_nfc);
         let (export_text, export_color) = if report.has_blocking() {
             (
                 self.tk(super::i18n::TextKey::StatusExportBlocked)
@@ -224,6 +226,8 @@ pub(super) fn warning_badge_count(
     session_id_raw: &str,
     slate_alias_raw: &str,
 ) -> usize {
-    let report = session.validate_for_export(session_id_raw, slate_alias_raw);
+    let sid_nfc = crate::adapters::normalize_nfc(session_id_raw);
+    let alias_nfc = crate::adapters::normalize_nfc(slate_alias_raw);
+    let report = session.validate_for_export(&sid_nfc, &alias_nfc);
     report.issues.len()
 }

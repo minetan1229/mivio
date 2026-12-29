@@ -227,10 +227,23 @@ impl AppState {
                         } = old
                         {
                             self.active_generation_id = prev_gen;
+                            let needs_hash = matches!(
+                                prev_session.video_sha256,
+                                crate::state::VideoSha256Status::Pending
+                            );
+                            let prev_path = prev_session.metadata.path.clone();
                             self.phase = AppPhase::Ready {
                                 generation_id: prev_gen,
                                 session: prev_session,
                             };
+                            if needs_hash {
+                                self.cancel_token = Arc::new(AtomicBool::new(false));
+                                actions.push(WorkerAction::ComputeVideoSha256 {
+                                    generation_id: prev_gen,
+                                    path: prev_path,
+                                    cancel_token: Arc::clone(&self.cancel_token),
+                                });
+                            }
                             self.status_notice = Some(format!("Failed to open video: {error}"));
                             self.notice_expires_ms = None;
                         } else {

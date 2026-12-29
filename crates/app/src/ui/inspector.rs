@@ -47,6 +47,7 @@ impl MivioUi {
     pub(super) fn render_detail_overlay(
         &mut self,
         ctx: &egui::Context,
+        now_ms: u64,
         clipboard: &mut dyn ClipboardPort,
         dialog: &mut dyn FileDialogPort,
         actions: &mut Vec<WorkerAction>,
@@ -78,7 +79,7 @@ impl MivioUi {
                                 - theme::DETAIL_CARD_MARGIN * 2.0)
                                 .max(120.0),
                         );
-                        self.render_detail_contents(ui, clipboard, dialog, actions);
+                        self.render_detail_contents(ui, now_ms, clipboard, dialog, actions);
                     });
             });
     }
@@ -86,6 +87,7 @@ impl MivioUi {
     pub(super) fn render_detail_contents(
         &mut self,
         ui: &mut egui::Ui,
+        now_ms: u64,
         clipboard: &mut dyn ClipboardPort,
         dialog: &mut dyn FileDialogPort,
         actions: &mut Vec<WorkerAction>,
@@ -123,7 +125,7 @@ impl MivioUi {
                         ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                         let inner_w = (ui.available_width() - 4.0).max(160.0);
                         ui.set_width(inner_w);
-                        self.render_tracking_section(ui, dialog, actions);
+                        self.render_tracking_section(ui, now_ms, dialog, actions);
                     });
             }
             RightPanelTab::Info => {

@@ -55,6 +55,8 @@ impl MivioUi {
         }
 
         let has_blocking_modal = self.export_modal_report.is_some()
+            || self.update_modal_open
+            || self.debug_modal_open
             || matches!(
                 &self.state.phase,
                 AppPhase::Ready { session, .. } if session.slate_alias_guard.is_some()
@@ -149,14 +151,20 @@ impl MivioUi {
         {
             if let AppPhase::Ready { session, .. } = &mut self.state.phase {
                 let frame_idx = session.displayed_frame;
-                session.record_undo_point(frame_idx, format!("point #{frame_idx}"));
-                if session.tracking.confirm_candidate(frame_idx) {
-                    session.recompute_cfr_report();
-                    self.last_confirmed_frame_for_snap = session.current_frame.clone();
-                    self.state.status_notice = Some(format!(
-                        "Confirmed center at frame #{}",
-                        session.displayed_frame
-                    ));
+                let has_candidate = session
+                    .tracking
+                    .sample(frame_idx)
+                    .is_some_and(|s| s.candidate_px.is_some());
+                if has_candidate {
+                    session.record_undo_point(frame_idx, format!("point #{frame_idx}"));
+                    if session.tracking.confirm_candidate(frame_idx) {
+                        session.recompute_cfr_report();
+                        self.last_confirmed_frame_for_snap = session.current_frame.clone();
+                        self.state.status_notice = Some(format!(
+                            "Confirmed center at frame #{}",
+                            session.displayed_frame
+                        ));
+                    }
                 }
             }
             return;

@@ -542,8 +542,13 @@ pub fn compute_file_sha256(
     Ok(out)
 }
 
-pub fn write_atomic_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+fn stage_temp_file(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    use std::fs::OpenOptions;
     use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -553,18 +558,79 @@ pub fn write_atomic_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .and_then(|n| n.to_str())
         .unwrap_or("export");
     let pid = std::process::id();
-    let tmp_path = parent.join(format!(".{file_name}.mivio_tmp_{pid}"));
-    {
-        let mut f = File::create(&tmp_path)
-            .map_err(|e| format!("Failed to create temporary export file: {e}"))?;
-        f.write_all(bytes)
-            .map_err(|e| format!("Failed to write export data: {e}"))?;
-        f.sync_all()
-            .map_err(|e| format!("Failed to flush export file: {e}"))?;
+
+    let mut tmp_path = None;
+    let mut file = None;
+    for _ in 0..32 {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{file_name}.mivio_tmp_{pid}_{seq}"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(f) => {
+                tmp_path = Some(candidate);
+                file = Some(f);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Failed to create temporary export file: {e}")),
+        }
     }
+    let (Some(tmp_path), Some(mut f)) = (tmp_path, file) else {
+        return Err("Failed to allocate unique temporary export file".to_string());
+    };
+    let write_res = f
+        .write_all(bytes)
+        .map_err(|e| format!("Failed to write export data: {e}"))
+        .and_then(|()| {
+            f.sync_all()
+                .map_err(|e| format!("Failed to flush export file: {e}"))
+        });
+    drop(f);
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(tmp_path)
+}
+
+pub fn write_atomic_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp_path = stage_temp_file(path, bytes)?;
     if let Err(e) = std::fs::rename(&tmp_path, path) {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(format!("Failed to finalize export file: {e}"));
+    }
+    Ok(())
+}
+
+pub fn write_atomic_pair(
+    first_path: &Path,
+    first_bytes: &[u8],
+    second_path: &Path,
+    second_bytes: &[u8],
+) -> Result<(), String> {
+    let first_tmp = stage_temp_file(first_path, first_bytes)?;
+    let second_tmp = match stage_temp_file(second_path, second_bytes) {
+        Ok(p) => p,
+        Err(err) => {
+            let _ = std::fs::remove_file(&first_tmp);
+            return Err(err);
+        }
+    };
+    if let Err(e) = std::fs::rename(&first_tmp, first_path) {
+        let _ = std::fs::remove_file(&first_tmp);
+        let _ = std::fs::remove_file(&second_tmp);
+        return Err(format!("Failed to finalize {}: {e}", first_path.display()));
+    }
+    if let Err(e) = std::fs::rename(&second_tmp, second_path) {
+        let _ = std::fs::remove_file(&second_tmp);
+        return Err(format!(
+            "Partial export: wrote {} but failed to finalize {}: {e}",
+            first_path.display(),
+            second_path.display()
+        ));
     }
     Ok(())
 }

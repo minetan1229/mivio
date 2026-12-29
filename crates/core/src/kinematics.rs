@@ -193,7 +193,17 @@ pub fn solve_kinematics(
         .and_then(|f| f.height_above_px(Point2D::new(fit_x0_px, fit_y0_px), sar_num, sar_den))
         .map(|h_px| h_px / scale_px_per_m);
 
-    if !v0_mps.is_finite() || !gamma0_deg.is_finite() || !fit_residual_px.is_finite() {
+    if !t0_pts_sec.is_finite()
+        || !v0_mps.is_finite()
+        || !vx0_mps.is_finite()
+        || !vy0_mps.is_finite()
+        || !ay_mps2.is_finite()
+        || !gamma0_deg.is_finite()
+        || !fit_residual_px.is_finite()
+        || theta0_deg.is_some_and(|v| !v.is_finite())
+        || alpha0_deg.is_some_and(|v| !v.is_finite())
+        || h0_m.is_some_and(|v| !v.is_finite())
+    {
         return Err(KinematicsError::NonFiniteInput);
     }
 

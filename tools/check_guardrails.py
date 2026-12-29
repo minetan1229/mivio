@@ -81,15 +81,29 @@ def check_repository(root: pathlib.Path) -> list[GuardViolation]:
     return violations
 
 
+CORE_DEPS_TABLE_PATTERN = re.compile(
+    r"^\[(?:target\.[^\]]+\.)?dependencies(?:\.[^\]]+)?\]$"
+)
+
+
 def check_core_zero_dependencies(path: pathlib.Path, rel: pathlib.Path) -> list[GuardViolation]:
     violations: list[GuardViolation] = []
     in_deps = False
     for idx, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-        line = raw_line.strip()
+        line = raw_line.split("#", 1)[0].strip()
         if not line:
             continue
         if line.startswith("["):
-            in_deps = line == "[dependencies]"
+            in_deps = bool(CORE_DEPS_TABLE_PATTERN.match(line))
+            if in_deps and line.startswith("[dependencies."):
+                violations.append(
+                    GuardViolation(
+                        rel,
+                        idx,
+                        "core_zero_dependencies",
+                        "External dependency table forbidden in crates/core/Cargo.toml",
+                    )
+                )
             continue
         if in_deps and "=" in line:
             violations.append(
