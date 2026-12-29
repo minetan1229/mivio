@@ -6,7 +6,11 @@ use std::thread::{self, JoinHandle};
 use mivio_core::cache::DecodedFrame;
 use mivio_core::index::FrameIndexTable;
 use mivio_core::ports::{DecodeError, FrameDecoder};
-use mivio_core::state::{BgEvent, LoadPhase, WorkerAction};
+use mivio_core::sidecar_json::{
+    format_tracking_sidecar_json, ProducerInfo, SidecarExportPayload, SourceTableRef,
+    VideoSidecarInfo, PRODUCER_NAME,
+};
+use mivio_core::state::{BgEvent, ExportBundleRequest, LoadPhase, WorkerAction};
 use mivio_core::update::UpdateReleaseInfo;
 use mivio_decoder_ffmpeg::{init_ffmpeg, FfmpegDecoder};
 
@@ -31,6 +35,12 @@ enum WorkerCommand {
         path: PathBuf,
         content: String,
     },
+    ComputeVideoSha256 {
+        generation_id: u64,
+        path: PathBuf,
+        cancel_token: Arc<AtomicBool>,
+    },
+    ExportBundle(Box<ExportBundleRequest>),
     CheckForUpdates,
     InstallUpdate(UpdateReleaseInfo),
     Shutdown,
@@ -99,7 +109,16 @@ impl WorkerHandle {
             WorkerAction::SaveTrackingJson { path, content } => {
                 WorkerCommand::SaveTrackingJson { path, content }
             }
-            WorkerAction::ComputeVideoSha256 { .. } | WorkerAction::ExportBundle(_) => return,
+            WorkerAction::ComputeVideoSha256 {
+                generation_id,
+                path,
+                cancel_token,
+            } => WorkerCommand::ComputeVideoSha256 {
+                generation_id,
+                path,
+                cancel_token,
+            },
+            WorkerAction::ExportBundle(req) => WorkerCommand::ExportBundle(req),
             WorkerAction::CheckForUpdates => WorkerCommand::CheckForUpdates,
             WorkerAction::InstallUpdate(info) => WorkerCommand::InstallUpdate(info),
         };
@@ -168,6 +187,63 @@ fn worker_loop(
             }
             WorkerCommand::CheckForUpdates => {
                 spawn_update_check(evt_tx.clone(), ctx.clone(), false);
+            }
+            WorkerCommand::ComputeVideoSha256 {
+                generation_id,
+                path,
+                cancel_token,
+            } => {
+                let hash_tx = evt_tx.clone();
+                let hash_ctx = ctx.clone();
+                let _ = thread::Builder::new()
+                    .name("mivio-sha256".to_string())
+                    .spawn(move || {
+                        match crate::adapters::compute_file_sha256(&path, &cancel_token) {
+                            Ok(sha256) => {
+                                send_event(
+                                    &hash_tx,
+                                    &hash_ctx,
+                                    BgEvent::VideoSha256Ready {
+                                        generation_id,
+                                        sha256,
+                                    },
+                                );
+                            }
+                            Err(error) => {
+                                if !cancel_token.load(Ordering::Acquire) {
+                                    send_event(
+                                        &hash_tx,
+                                        &hash_ctx,
+                                        BgEvent::VideoSha256Failed {
+                                            generation_id,
+                                            error,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    });
+            }
+            WorkerCommand::ExportBundle(req) => {
+                let exp_tx = evt_tx.clone();
+                let exp_ctx = ctx.clone();
+                let _ = thread::Builder::new()
+                    .name("mivio-export".to_string())
+                    .spawn(move || match execute_export_bundle(&req) {
+                        Ok(()) => {
+                            send_event(
+                                &exp_tx,
+                                &exp_ctx,
+                                BgEvent::ExportBundleComplete {
+                                    table_path: req.table_path,
+                                    json_path: req.json_path,
+                                },
+                            );
+                        }
+                        Err(err) => {
+                            send_event(&exp_tx, &exp_ctx, BgEvent::ExportBundleFailed(err));
+                        }
+                    });
             }
             WorkerCommand::InstallUpdate(info) => {
                 let upd_tx = evt_tx.clone();
@@ -369,4 +445,58 @@ fn worker_loop(
             WorkerCommand::Shutdown => break,
         }
     }
+}
+
+fn execute_export_bundle(req: &ExportBundleRequest) -> Result<(), String> {
+    let never_cancel = AtomicBool::new(false);
+    let video_sha256 = match &req.cached_video_sha256 {
+        Some(sha) => sha.clone(),
+        None => crate::adapters::compute_file_sha256(&req.video_path, &never_cancel)?,
+    };
+    let table_bytes = req.table_content.as_bytes();
+    let table_sha256 = crate::adapters::compute_bytes_sha256(table_bytes);
+    let point_refs: Vec<&mivio_core::tracking::TrackingPoint> =
+        req.tracking_points.iter().collect();
+
+    let payload = SidecarExportPayload {
+        exported_at_utc: &req.exported_at_utc,
+        producer: ProducerInfo {
+            name: PRODUCER_NAME,
+            version: &req.producer_version,
+        },
+        video: VideoSidecarInfo {
+            relative_path: &req.video_relative_path,
+            width_px: req.width_px,
+            height_px: req.height_px,
+            rotation_deg: req.rotation_deg,
+            time_base_num: req.time_base_num,
+            time_base_den: req.time_base_den,
+            first_pts_ticks: req.first_pts_ticks,
+            nominal_fps: req.nominal_fps,
+            sha256: &video_sha256,
+        },
+        sar_num: req.sar_num,
+        sar_den: req.sar_den,
+        sar_status: req.sar_status,
+        rotation_applied_to_points: req.rotation_applied_to_points,
+        session_id: req.session_id.as_deref(),
+        slate_alias: req.slate_alias.as_deref(),
+        t0: req.t0,
+        cfr_report: &req.cfr_report,
+        calibration: req.calibration,
+        scale_px_per_m: req.scale_px_per_m,
+        floor_line: req.floor_line,
+        tracking_points: &point_refs,
+        kinematics: req.kinematics.as_ref(),
+        source_table: Some(SourceTableRef {
+            format: req.table_format,
+            sha256: &table_sha256,
+        }),
+    };
+
+    let json_content = format_tracking_sidecar_json(&payload)
+        .map_err(|e| format!("JSON serialization error: {e}"))?;
+    crate::adapters::write_atomic_file(&req.table_path, table_bytes)?;
+    crate::adapters::write_atomic_file(&req.json_path, json_content.as_bytes())?;
+    Ok(())
 }

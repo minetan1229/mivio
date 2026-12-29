@@ -491,3 +491,80 @@ pub fn has_native_rounded_border() -> bool {
         false
     }
 }
+
+pub fn normalize_nfc(input: &str) -> String {
+    let normalizer = icu_normalizer::ComposingNormalizer::new_nfc();
+    normalizer.normalize(input).into_owned()
+}
+
+pub fn compute_bytes_sha256(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+pub fn compute_file_sha256(
+    path: &Path,
+    cancel_token: &std::sync::atomic::AtomicBool,
+) -> Result<String, String> {
+    use sha2::Digest;
+    use std::io::Read;
+    use std::sync::atomic::Ordering;
+
+    let mut file = File::open(path).map_err(|e| format!("Failed to open file for SHA-256: {e}"))?;
+    let mut hasher = sha2::Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        if cancel_token.load(Ordering::Acquire) {
+            return Err("SHA-256 calculation cancelled".to_string());
+        }
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("Failed to read file for SHA-256: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    Ok(out)
+}
+
+pub fn write_atomic_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("export");
+    let pid = std::process::id();
+    let tmp_path = parent.join(format!(".{file_name}.mivio_tmp_{pid}"));
+    {
+        let mut f = File::create(&tmp_path)
+            .map_err(|e| format!("Failed to create temporary export file: {e}"))?;
+        f.write_all(bytes)
+            .map_err(|e| format!("Failed to write export data: {e}"))?;
+        f.sync_all()
+            .map_err(|e| format!("Failed to flush export file: {e}"))?;
+    }
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Failed to finalize export file: {e}"));
+    }
+    Ok(())
+}

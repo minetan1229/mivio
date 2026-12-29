@@ -108,7 +108,137 @@ impl MivioUi {
         let mut remove_sample: Option<usize> = None;
         let mut clear_all_samples = false;
         let mut do_export_json = false;
+        let mut do_export_bundle = false;
+        let mut do_undo = false;
         let mut cal_length_update: Option<f64> = None;
+
+        let can_undo = matches!(
+            &self.state.phase,
+            AppPhase::Ready { session, .. } if session.last_undo.is_some()
+        );
+
+        studio_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(self.tr("0. Clip Identifiers", "0. クリップ識別子"))
+                        .font(theme::ui_bold_font_id(12.0))
+                        .color(theme::TEXT_PRIMARY),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if can_undo
+                        && studio_button(
+                            ui,
+                            self.tr("Undo (Ctrl+Z)", "1手戻す (Ctrl+Z)"),
+                            ButtonKind::Ghost,
+                            Vec2::new(0.0, 22.0),
+                        )
+                        .clicked()
+                    {
+                        do_undo = true;
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            let mut id_focused = false;
+            let ime_active = ui
+                .ctx()
+                .input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))));
+
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("session_id")
+                        .font(egui::FontId::monospace(11.0))
+                        .color(theme::TEXT_SECONDARY),
+                );
+                let sid_resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.session_id_input)
+                        .desired_width(ui.available_width())
+                        .hint_text("e.g. EXP_2026_01"),
+                );
+                if self.pending_focus == Some(super::FocusTarget::SessionId) {
+                    sid_resp.request_focus();
+                    self.pending_focus = None;
+                }
+                if sid_resp.has_focus() {
+                    id_focused = true;
+                }
+                if !ime_active && (sid_resp.lost_focus() || sid_resp.changed()) {
+                    let nfc = crate::adapters::normalize_nfc(&self.session_id_input);
+                    if let Ok(norm) = mivio_core::identifier::validate_identifier(&nfc) {
+                        if let AppPhase::Ready { session, .. } = &mut self.state.phase {
+                            session.session_id = norm;
+                        }
+                    }
+                }
+            });
+            let sid_nfc = crate::adapters::normalize_nfc(&self.session_id_input);
+            if let Err(err) = mivio_core::identifier::validate_identifier(&sid_nfc) {
+                ui.label(
+                    RichText::new(err.to_string())
+                        .small()
+                        .color(theme::STATUS_ERR),
+                );
+            }
+
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("slate_alias")
+                        .font(egui::FontId::monospace(11.0))
+                        .color(theme::TEXT_SECONDARY),
+                );
+                let alias_resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.slate_alias_input)
+                        .desired_width(ui.available_width())
+                        .hint_text("e.g. CLIP_001"),
+                );
+                if self.pending_focus == Some(super::FocusTarget::SlateAlias) {
+                    alias_resp.request_focus();
+                    self.pending_focus = None;
+                }
+                if alias_resp.has_focus() {
+                    id_focused = true;
+                }
+                let committed = !ime_active
+                    && (alias_resp.lost_focus()
+                        || (alias_resp.has_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter))));
+                if committed {
+                    let nfc = crate::adapters::normalize_nfc(&self.slate_alias_input);
+                    if let Ok(norm) = mivio_core::identifier::validate_identifier(&nfc) {
+                        if let AppPhase::Ready { session, .. } = &mut self.state.phase {
+                            let _ = session.request_slate_alias_change(norm);
+                        }
+                    }
+                }
+            });
+            let alias_nfc = crate::adapters::normalize_nfc(&self.slate_alias_input);
+            if let Err(err) = mivio_core::identifier::validate_identifier(&alias_nfc) {
+                ui.label(
+                    RichText::new(err.to_string())
+                        .small()
+                        .color(theme::STATUS_ERR),
+                );
+            }
+
+            self.identifier_input_focused = id_focused;
+            ui.add_space(6.0);
+            if studio_button(
+                ui,
+                self.tr(
+                    "Export Bundle (TSV/CSV + JSON 1.1.0)",
+                    "一括エクスポート (TSV/CSV + JSON 1.1.0)",
+                ),
+                ButtonKind::Primary,
+                Vec2::new(ui.available_width(), 28.0),
+            )
+            .on_hover_text("Ctrl+E")
+            .clicked()
+            {
+                do_export_bundle = true;
+            }
+        });
+        ui.add_space(8.0);
 
         studio_card(ui, |ui| {
             ui.horizontal(|ui| {
@@ -646,6 +776,12 @@ impl MivioUi {
                 actions.push(action);
             }
         }
+        if do_undo {
+            let _ = self.state.undo_last_action(0);
+        }
+        if do_export_bundle {
+            self.start_export_bundle(dialog, actions);
+        }
         if do_export_json {
             self.export_tracking_json(dialog, actions);
         }
@@ -752,9 +888,9 @@ fn render_kinematics_hero(ui: &mut egui::Ui, kin: &KinematicsResult, is_ja: bool
         ui.add_space(4.0);
         ui.label(
             RichText::new(if is_ja {
-                "4点計測 (自由度低): 5〜6点推奨"
+                "低自由度警告 (4〜6点): 7〜13点推奨"
             } else {
-                "Low DoF (4 pts): 5–6 pts recommended"
+                "Low DoF (4–6 pts): 7–13 pts recommended"
             })
             .small()
             .color(theme::STATUS_WARN),

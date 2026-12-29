@@ -54,7 +54,16 @@ impl MivioUi {
             return;
         }
 
-        if self.calibration_input_focused {
+        let has_blocking_modal = self.export_modal_report.is_some()
+            || matches!(
+                &self.state.phase,
+                AppPhase::Ready { session, .. } if session.slate_alias_guard.is_some()
+            );
+        if has_blocking_modal {
+            return;
+        }
+
+        if self.calibration_input_focused || self.identifier_input_focused {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
                 ctx.memory_mut(|m| {
                     if let Some(id) = m.focused() {
@@ -108,6 +117,18 @@ impl MivioUi {
             return;
         }
 
+        let ctrl_z = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Z));
+        if ctrl_z {
+            let _ = self.state.undo_last_action(now_ms);
+            return;
+        }
+
+        let ctrl_e = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::E));
+        if ctrl_e {
+            self.start_export_bundle(dialog, actions);
+            return;
+        }
+
         let ctrl_s = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::S));
         if ctrl_s {
             self.export_current_png(dialog, actions);
@@ -127,7 +148,10 @@ impl MivioUi {
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))
         {
             if let AppPhase::Ready { session, .. } = &mut self.state.phase {
-                if session.tracking.confirm_candidate(session.displayed_frame) {
+                let frame_idx = session.displayed_frame;
+                session.record_undo_point(frame_idx, format!("point #{frame_idx}"));
+                if session.tracking.confirm_candidate(frame_idx) {
+                    session.recompute_cfr_report();
                     self.last_confirmed_frame_for_snap = session.current_frame.clone();
                     self.state.status_notice = Some(format!(
                         "Confirmed center at frame #{}",

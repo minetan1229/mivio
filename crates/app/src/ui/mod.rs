@@ -1,7 +1,9 @@
 mod boot;
 mod components;
+mod export_modal;
 mod input;
 mod inspector;
+mod status_bar;
 mod timeline;
 mod titlebar;
 mod tracking_panel;
@@ -18,7 +20,8 @@ use egui::{
 };
 use mivio_core::cache::DecodedFrame;
 use mivio_core::format::{
-    format_header_csv, format_header_tsv, format_measurement_csv, format_measurement_tsv,
+    format_header_csv, format_header_tsv, format_measurement_csv, format_measurement_table_csv,
+    format_measurement_table_tsv, format_measurement_tsv,
 };
 use mivio_core::index::StreamRateKind;
 use mivio_core::ports::{ClipboardPort, DecodeError, FileDialogPort};
@@ -27,7 +30,10 @@ use mivio_core::sidecar_json::{
     ProducerInfo, SidecarExportPayload, VideoSidecarInfo, PRODUCER_NAME,
 };
 use mivio_core::snap::{suggest_next_center, DEFAULT_SNAP_ROI_RADIUS_PX};
-use mivio_core::state::{AppPhase, AppState, BgEvent, WorkerAction};
+use mivio_core::state::{
+    AppPhase, AppState, BgEvent, ExportBundleRequest, ExportValidationReport, VideoSha256Status,
+    WorkerAction,
+};
 use mivio_core::update::{UpdateCheckStatus, UpdateReleaseInfo};
 
 use crate::adapters::PersistedPrefs;
@@ -91,6 +97,12 @@ pub enum RightPanelTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusTarget {
+    SessionId,
+    SlateAlias,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DragTarget {
     CalP1,
     CalP2,
@@ -134,6 +146,11 @@ pub struct MivioUi {
     pub right_tab: RightPanelTab,
     pub calibration_length_input: String,
     calibration_input_focused: bool,
+    identifier_input_focused: bool,
+    pub session_id_input: String,
+    pub slate_alias_input: String,
+    pub export_modal_report: Option<ExportValidationReport>,
+    pub pending_focus: Option<FocusTarget>,
     pub auto_snap_assist: bool,
     pub utc_secs_override: Option<u64>,
     drag_target: Option<DragTarget>,
@@ -213,6 +230,11 @@ impl MivioUi {
             right_tab: RightPanelTab::Tracking,
             calibration_length_input: "1.00".to_string(),
             calibration_input_focused: false,
+            identifier_input_focused: false,
+            session_id_input: String::new(),
+            slate_alias_input: String::new(),
+            export_modal_report: None,
+            pending_focus: None,
             auto_snap_assist: true,
             utc_secs_override: None,
             drag_target: None,
@@ -295,6 +317,11 @@ impl MivioUi {
                             self.tool_mode = ToolMode::Inspect;
                             self.calibration_length_input = "1.00".to_string();
                             self.calibration_input_focused = false;
+                            self.identifier_input_focused = false;
+                            self.session_id_input.clear();
+                            self.slate_alias_input.clear();
+                            self.export_modal_report = None;
+                            self.pending_focus = None;
                             self.drag_target = None;
                             self.last_snap_frame_key = None;
                             self.last_confirmed_frame_for_snap = None;
@@ -313,6 +340,9 @@ impl MivioUi {
         }
         actions.extend(self.state.tick(now_ms));
 
+        if !self.state.detail_panel_open {
+            self.identifier_input_focused = false;
+        }
         self.handle_dropped_files(ctx, &mut actions);
         self.handle_keyboard(ctx, now_ms, clipboard, dialog, &mut actions);
         self.sync_frame_texture(ctx);
@@ -347,24 +377,29 @@ impl MivioUi {
         if self.debug_modal_open {
             self.render_debug_modal(ctx, &mut actions, clipboard);
         }
+        self.render_export_and_guard_modals(ctx, dialog, &mut actions);
 
         if self.state.status_notice != self.last_notice_text {
             self.last_notice_text = self.state.status_notice.clone();
-            self.notice_expires_ms = self
-                .state
-                .status_notice
-                .as_ref()
-                .map(|_| now_ms.saturating_add(4_000));
+            self.notice_expires_ms = if self.state.notice_expires_ms.is_some() {
+                self.state.notice_expires_ms
+            } else {
+                self.state
+                    .status_notice
+                    .as_ref()
+                    .map(|_| now_ms.saturating_add(4_000))
+            };
         }
         if let Some(exp) = self.notice_expires_ms {
             if now_ms >= exp {
-                self.state.status_notice = None;
+                self.state.clear_notice();
                 self.last_notice_text = None;
                 self.notice_expires_ms = None;
             }
         }
 
-        let want_ime = self.jump_modal_open || self.calibration_input_focused;
+        let want_ime =
+            self.jump_modal_open || self.calibration_input_focused || self.identifier_input_focused;
         if self.ime_allowed != Some(want_ime) {
             ctx.send_viewport_cmd(egui::ViewportCommand::IMEAllowed(want_ime));
             self.ime_allowed = Some(want_ime);
@@ -516,6 +551,142 @@ impl MivioUi {
             });
             self.state.status_notice = Some(format!("Saving {display_name}..."));
         }
+    }
+
+    pub fn start_export_bundle(
+        &mut self,
+        dialog: &mut dyn FileDialogPort,
+        actions: &mut Vec<WorkerAction>,
+    ) {
+        let report = match &self.state.phase {
+            AppPhase::Ready { session, .. } => {
+                session.validate_for_export(&self.session_id_input, &self.slate_alias_input)
+            }
+            _ => return,
+        };
+        if !report.is_clean() {
+            self.export_modal_report = Some(report);
+        } else {
+            self.execute_export_bundle_dialog(dialog, actions);
+        }
+    }
+
+    pub(super) fn execute_export_bundle_dialog(
+        &mut self,
+        dialog: &mut dyn FileDialogPort,
+        actions: &mut Vec<WorkerAction>,
+    ) {
+        let AppPhase::Ready { session, .. } = &self.state.phase else {
+            return;
+        };
+        let stem = session
+            .metadata
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("clip");
+        let default_stem = format!("{stem}_measurement");
+        let initial_dir = self
+            .prefs
+            .last_folder
+            .as_deref()
+            .or_else(|| session.metadata.path.parent());
+        let Some((table_path, table_format)) =
+            dialog.pick_export_bundle_path(initial_dir, &default_stem)
+        else {
+            return;
+        };
+        let json_path = table_path.with_extension("json");
+        let utc_secs = self
+            .utc_secs_override
+            .unwrap_or_else(crate::adapters::current_utc_secs);
+        let exported_at_utc = unix_secs_to_iso8601_utc(utc_secs);
+        let video_relative_path = compute_video_relative_path(&session.metadata.path, &json_path);
+        let scale_px_per_m = session
+            .tracking
+            .scale_px_per_m(session.metadata.sar_num, session.metadata.sar_den);
+        let confirmed = session.tracking.confirmed_samples();
+        let kinematics = tracking_panel::session_kinematics(session);
+        let t0 = mivio_core::tracking::resolve_t0(&session.index, session.t0_frame, &confirmed);
+        let tb = session.index.time_base();
+        let nominal_fps = session
+            .metadata
+            .avg_frame_rate
+            .or(session.metadata.r_frame_rate)
+            .map(|r| r.num() as f64 / r.den() as f64)
+            .unwrap_or(0.0);
+
+        let frame_indices: Vec<usize> = if confirmed.is_empty() {
+            vec![session.displayed_frame]
+        } else {
+            confirmed.iter().map(|p| p.frame_index).collect()
+        };
+        let table_content = match table_format {
+            mivio_core::ports::TableFormat::Tsv => format_measurement_table_tsv(
+                &session.metadata.file_name,
+                &session.index,
+                &frame_indices,
+                session.t0_frame,
+            ),
+            mivio_core::ports::TableFormat::Csv => format_measurement_table_csv(
+                &session.metadata.file_name,
+                &session.index,
+                &frame_indices,
+                session.t0_frame,
+            ),
+        };
+        let cached_video_sha256 = match &session.video_sha256 {
+            VideoSha256Status::Ready(h) => Some(h.clone()),
+            _ => None,
+        };
+        let nfc_sid = crate::adapters::normalize_nfc(&self.session_id_input);
+        let nfc_alias = crate::adapters::normalize_nfc(&self.slate_alias_input);
+        let session_id = mivio_core::identifier::validate_identifier(&nfc_sid)
+            .ok()
+            .flatten();
+        let slate_alias = mivio_core::identifier::validate_identifier(&nfc_alias)
+            .ok()
+            .flatten();
+
+        let req = ExportBundleRequest {
+            table_path: table_path.clone(),
+            json_path,
+            video_path: session.metadata.path.clone(),
+            table_format,
+            table_content,
+            exported_at_utc,
+            producer_version: env!("CARGO_PKG_VERSION").to_string(),
+            video_relative_path,
+            width_px: session.metadata.width,
+            height_px: session.metadata.height,
+            rotation_deg: session.metadata.rotation_degrees,
+            time_base_num: tb.num() as i64,
+            time_base_den: tb.den() as i64,
+            first_pts_ticks: session.index.first_pts(),
+            nominal_fps,
+            cached_video_sha256,
+            sar_num: session.metadata.sar_num,
+            sar_den: session.metadata.sar_den,
+            sar_status: session.metadata.sar_status,
+            rotation_applied_to_points: true,
+            session_id,
+            slate_alias,
+            t0,
+            cfr_report: session.cfr_report.clone(),
+            calibration: session.tracking.calibration_spec(),
+            scale_px_per_m,
+            floor_line: session.tracking.floor_line(),
+            tracking_points: confirmed.into_iter().cloned().collect(),
+            kinematics,
+        };
+        actions.push(WorkerAction::ExportBundle(Box::new(req)));
+        let display_name = table_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("bundle")
+            .to_string();
+        self.state.status_notice = Some(format!("Exporting {display_name} + JSON..."));
+        self.state.notice_expires_ms = None;
     }
 
     pub fn export_tracking_json(
@@ -715,6 +886,7 @@ impl MivioUi {
         self.render_top_bar(ctx, dialog, actions);
 
         if matches!(self.state.phase, AppPhase::Ready { .. }) {
+            self.render_status_bar(ctx, dialog, actions);
             self.render_bottom_dock(ctx, now_ms, actions);
             let screen_w = ctx.screen_rect().width();
             if self.state.detail_panel_open {
@@ -868,8 +1040,25 @@ impl MivioUi {
 
                     if is_ready {
                         ui.add_space(6.0);
-                        let mode_labels =
-                            [self.tr("Playback", "再生"), self.tr("2D Track", "2D 追尾")];
+                        let badge_n = if !self.state.detail_panel_open {
+                            if let AppPhase::Ready { session, .. } = &self.state.phase {
+                                status_bar::warning_badge_count(
+                                    session,
+                                    &self.session_id_input,
+                                    &self.slate_alias_input,
+                                )
+                            } else {
+                                0
+                            }
+                        } else {
+                            0
+                        };
+                        let track_label = if badge_n > 0 {
+                            format!("{} ({badge_n})", self.tr("2D Track", "2D 追尾"))
+                        } else {
+                            self.tr("2D Track", "2D 追尾").to_string()
+                        };
+                        let mode_labels = [self.tr("Playback", "再生"), track_label.as_str()];
                         let active_mode = if in_tracking_mode { 1 } else { 0 };
                         if let Some(clicked) = components::segmented_tabs(
                             ui,

@@ -66,6 +66,7 @@ pub const TOP_BAR_PILL_HEIGHT: f32 = 22.0;
 pub const RIGHT_PANEL_TAB_HEIGHT: f32 = 30.0;
 pub const TIMELINE_HEIGHT: f32 = 36.0;
 pub const TRANSPORT_HEIGHT: f32 = 40.0;
+pub const STATUS_BAR_HEIGHT: f32 = 26.0;
 pub const DOCK_OUTER_MARGIN: f32 = 10.0;
 pub const DOCK_MAX_WIDTH: f32 = 960.0;
 pub const DETAIL_PANEL_WIDTH: f32 = 328.0;

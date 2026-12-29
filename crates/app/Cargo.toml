@@ -22,6 +22,7 @@ path = "src/bin/mivio_debug.rs"
 arboard = { version = "3.4", default-features = false, features = ["image-data"] }
 eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts", "persistence"] }
 egui = "0.29"
+icu_normalizer = "2.4"
 mivio-core = { path = "../core" }
 mivio-decoder-ffmpeg = { path = "../decoder-ffmpeg" }
 native-tls = "0.2"

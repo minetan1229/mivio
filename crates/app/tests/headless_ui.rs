@@ -922,3 +922,72 @@ fn playback_speed_shortcuts_adjust_and_reset_cleanly() {
         mivio_core::state::PlaybackSpeed::X1
     );
 }
+
+#[test]
+fn ctrl_z_undoes_last_point_with_1500ms_toast_and_returns_to_zero_repaint() {
+    let mut h = Harness::boot_to_ready();
+    if let AppPhase::Ready { session, .. } = &mut h.ui.state.phase {
+        session.record_undo_point(0, "point #0");
+        session
+            .tracking
+            .confirm_center(0, 0, 0.0, mivio_core::tracking::Point2D::new(8.0, 6.0));
+    }
+
+    let t0 = MIN_SPLASH_MS + TRANSITION_MS + 100;
+    let _ = h.step(
+        t0,
+        [1280.0, 760.0],
+        vec![key_event(Key::Z, Modifiers::COMMAND)],
+        vec![],
+    );
+
+    if let AppPhase::Ready { session, .. } = &h.ui.state.phase {
+        assert_eq!(session.tracking.confirmed_samples().len(), 0);
+    }
+    assert!(h.ui.state.status_notice.is_some());
+    assert_eq!(
+        h.ui.state.next_repaint_delay_ms(t0),
+        Some(mivio_core::state::UNDO_TOAST_DURATION_MS)
+    );
+
+    let after = t0 + mivio_core::state::UNDO_TOAST_DURATION_MS;
+    let _ = h.step(after, [1280.0, 760.0], vec![], vec![]);
+    assert!(h.ui.state.status_notice.is_none());
+    assert_eq!(h.ui.state.next_repaint_delay_ms(after), None);
+}
+
+#[test]
+fn export_bundle_soft_blocks_on_warnings_and_dispatches_when_clean() {
+    let mut h = Harness::boot_to_ready();
+    let mut actions = Vec::new();
+    h.ui.start_export_bundle(&mut h.dialog, &mut actions);
+    assert!(h.ui.export_modal_report.is_some());
+    assert!(actions.is_empty());
+
+    h.ui.export_modal_report = None;
+    h.ui.session_id_input = "EXP_01".to_string();
+    h.ui.slate_alias_input = "CLIP_01".to_string();
+    h.dialog.json_to_save = Some(PathBuf::from("clip_01_measurement.tsv"));
+    if let AppPhase::Ready { session, .. } = &mut h.ui.state.phase {
+        session.session_id = Some("EXP_01".to_string());
+        session.slate_alias = Some("CLIP_01".to_string());
+        session.video_sha256 = mivio_core::state::VideoSha256Status::Ready("a".repeat(64));
+        session.tracking.calibration_p1 = Some(mivio_core::tracking::Point2D::new(0.0, 100.0));
+        session.tracking.calibration_p2 = Some(mivio_core::tracking::Point2D::new(100.0, 100.0));
+        session.tracking.calibration_length_m = 1.0;
+        for i in 0..7usize {
+            let entry = session.index.entry(i).unwrap();
+            session.tracking.confirm_center(
+                i,
+                entry.pts,
+                i as f64 * 0.033,
+                mivio_core::tracking::Point2D::new(10.0 + i as f64 * 10.0, 50.0),
+            );
+        }
+        session.recompute_cfr_report();
+    }
+    h.ui.start_export_bundle(&mut h.dialog, &mut actions);
+    assert!(h.ui.export_modal_report.is_none());
+    assert_eq!(actions.len(), 1);
+    assert!(matches!(actions[0], WorkerAction::ExportBundle(_)));
+}
