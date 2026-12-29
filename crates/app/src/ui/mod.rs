@@ -6,6 +6,7 @@ mod timeline;
 mod titlebar;
 mod tracking_panel;
 mod viewport;
+mod viewport_primitives;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

@@ -8,6 +8,9 @@ use mivio_core::tracking::{FloorLine, Point2D};
 use crate::theme;
 
 use super::tracking_panel::session_kinematics;
+use super::viewport_primitives::{
+    build_direction_overlay, DirectionOverlayInput, DirectionOverlayPlan, ScreenPt, ScreenRect,
+};
 use super::{DragTarget, MivioUi, ToolMode, ZoomMode, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP_FACTOR};
 
 const HANDLE_HIT_RADIUS_PT: f32 = 10.0;
@@ -106,6 +109,34 @@ impl MivioUi {
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                 Color32::WHITE,
             );
+            let confirmed = session.tracking.confirmed_samples();
+            let dir_plan = build_direction_overlay(
+                &confirmed,
+                DirectionOverlayInput {
+                    draw_rect: ScreenRect::new(
+                        draw_rect.min.x,
+                        draw_rect.min.y,
+                        draw_rect.max.x,
+                        draw_rect.max.y,
+                    ),
+                    safe_rect: ScreenRect::new(
+                        safe_rect.min.x,
+                        safe_rect.min.y,
+                        safe_rect.max.x,
+                        safe_rect.max.y,
+                    ),
+                    frame_width: fw,
+                    frame_height: fh,
+                    sar_num: session.metadata.sar_num,
+                    sar_den: session.metadata.sar_den,
+                    time_base: session.index.time_base(),
+                    scale_px_per_m: session
+                        .tracking
+                        .scale_px_per_m(session.metadata.sar_num, session.metadata.sar_den),
+                    y_axis_mode: self.state.y_axis_mode,
+                    active_frame: session.displayed_frame,
+                },
+            );
             paint_tracking_overlays(
                 &clipped,
                 draw_rect,
@@ -115,8 +146,35 @@ impl MivioUi {
                 self.tool_mode,
                 self.auto_snap_assist,
                 self.prefs.language.is_ja(),
+                &dir_plan,
             );
+            let compass_rect = Rect::from_min_max(
+                Pos2::new(
+                    dir_plan.compass.box_rect.min_x,
+                    dir_plan.compass.box_rect.min_y,
+                ),
+                Pos2::new(
+                    dir_plan.compass.box_rect.max_x,
+                    dir_plan.compass.box_rect.max_y,
+                ),
+            );
+            paint_compass_overlay(&painter, &dir_plan);
+            let compass_resp = ui.interact(
+                compass_rect,
+                ui.make_persistent_id("mivio_compass_toggle"),
+                Sense::click(),
+            );
+            if compass_resp.clicked() {
+                self.state.y_axis_mode = self.state.y_axis_mode.toggle();
+            }
+            if compass_resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
         }
+
+        let AppPhase::Ready { session, .. } = &self.state.phase else {
+            return;
+        };
 
         if self.state.hud_visible {
             self.paint_minimal_hud(&painter, safe_rect, session);
@@ -206,12 +264,15 @@ impl MivioUi {
                         }
                     }
                     ToolMode::TrackCenter => {
+                        session.record_undo_point(frame_idx, format!("point #{frame_idx}"));
                         session
                             .tracking
                             .confirm_center(frame_idx, pts_ticks, pts_sec, px);
+                        session.recompute_cfr_report();
                         self.last_confirmed_frame_for_snap = session.current_frame.clone();
                         self.state.status_notice =
                             Some(format!("Confirmed center at frame #{frame_idx}"));
+                        self.state.notice_expires_ms = None;
                     }
                     ToolMode::TrackNoseTail => {
                         let has_nose = session
@@ -436,6 +497,7 @@ fn paint_tracking_overlays(
     tool_mode: ToolMode,
     auto_snap_assist: bool,
     is_ja: bool,
+    dir_plan: &DirectionOverlayPlan,
 ) {
     let to_screen = |pt: Point2D| pixel_to_screen(pt, draw_rect, fw, fh);
 
@@ -526,18 +588,42 @@ fn paint_tracking_overlays(
     }
 
     let confirmed = session.tracking.confirmed_samples();
-    let poly: Vec<Pos2> = confirmed
-        .iter()
-        .filter_map(|s| s.center_px.map(to_screen))
-        .collect();
-    if poly.len() >= 2 {
-        painter.add(egui::Shape::line(
-            poly,
+    let to_pos = |p: ScreenPt| Pos2::new(p.x, p.y);
+    for seg in &dir_plan.trail {
+        painter.line_segment(
+            [to_pos(seg.start), to_pos(seg.end)],
             Stroke::new(
-                1.5_f32,
-                theme::with_alpha(theme::OVERLAY_TRACK_CONFIRMED, 0.7),
+                seg.width,
+                theme::with_alpha(theme::OVERLAY_TRACK_CONFIRMED, seg.alpha),
             ),
-        ));
+        );
+    }
+    for chev in &dir_plan.chevrons {
+        let color = theme::with_alpha(theme::OVERLAY_TRACK_CONFIRMED, chev.alpha);
+        painter.line_segment(
+            [to_pos(chev.left_wing), to_pos(chev.tip)],
+            Stroke::new(1.5_f32, color),
+        );
+        painter.line_segment(
+            [to_pos(chev.right_wing), to_pos(chev.tip)],
+            Stroke::new(1.5_f32, color),
+        );
+    }
+    if let Some(arrow) = &dir_plan.velocity_arrow {
+        let stroke = Stroke::new(2.2_f32, theme::ACCENT_PRIMARY);
+        painter.line_segment([to_pos(arrow.origin), to_pos(arrow.tip)], stroke);
+        painter.line_segment([to_pos(arrow.left_wing), to_pos(arrow.tip)], stroke);
+        painter.line_segment([to_pos(arrow.right_wing), to_pos(arrow.tip)], stroke);
+    }
+    if let Some(tag) = &dir_plan.pill_tag {
+        paint_overlay_badge(
+            painter,
+            to_pos(tag.anchor),
+            egui::Align2::LEFT_BOTTOM,
+            tag.text.clone(),
+            FontId::monospace(11.0),
+            theme::TEXT_PRIMARY,
+        );
     }
 
     let mut has_current_candidate = false;
@@ -769,4 +855,30 @@ fn snap_pos(painter: &Painter, pos: Pos2) -> Pos2 {
 fn snap_vec(painter: &Painter, vec: Vec2) -> Vec2 {
     let ppp = painter.ctx().pixels_per_point().max(1.0);
     Vec2::new((vec.x * ppp).round() / ppp, (vec.y * ppp).round() / ppp)
+}
+
+fn paint_compass_overlay(painter: &Painter, dir_plan: &DirectionOverlayPlan) {
+    let c = &dir_plan.compass;
+    let rect = Rect::from_min_max(
+        Pos2::new(c.box_rect.min_x, c.box_rect.min_y),
+        Pos2::new(c.box_rect.max_x, c.box_rect.max_y),
+    );
+    painter.rect(
+        rect,
+        Rounding::same(theme::RADIUS_CONTROL),
+        theme::HUD_BACKING,
+        Stroke::new(1.0_f32, theme::BORDER_STRONG),
+    );
+    let o = Pos2::new(c.origin.x, c.origin.y);
+    let x_tip = Pos2::new(c.x_tip.x, c.x_tip.y);
+    let y_tip = Pos2::new(c.y_tip.x, c.y_tip.y);
+    painter.line_segment([o, x_tip], Stroke::new(1.5_f32, theme::OVERLAY_CALIBRATION));
+    painter.line_segment([o, y_tip], Stroke::new(1.5_f32, theme::ACCENT_PRIMARY));
+    painter.text(
+        Pos2::new(rect.right() - 4.0, rect.top() + 3.0),
+        egui::Align2::RIGHT_TOP,
+        c.mode_tag,
+        FontId::monospace(10.0),
+        theme::TEXT_PRIMARY,
+    );
 }
