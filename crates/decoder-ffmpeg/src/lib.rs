@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use mivio_core::cache::DecodedFrame;
 use mivio_core::index::{FrameIndexTable, PictureType, RawPacketMeta};
-use mivio_core::ports::{DecodeError, FrameDecoder, VideoMetadata};
+use mivio_core::ports::{DecodeError, FrameDecoder, SarStatus, VideoMetadata};
 use mivio_core::time::Rational;
 
 use crate::rotate::rotate_rgba_upright;
@@ -48,6 +48,8 @@ struct MivioStreamInfo {
     height: u32,
     sar_num: u32,
     sar_den: u32,
+    raw_sar_num: i32,
+    raw_sar_den: i32,
     rotation_degrees: i32,
     tb_num: i32,
     tb_den: i32,
@@ -58,6 +60,26 @@ struct MivioStreamInfo {
     is_hdr: u8,
     codec_name: [c_char; 64],
     pixel_format: [c_char; 64],
+}
+
+const _: () = assert!(std::mem::size_of::<MivioStreamInfo>() == 184);
+
+pub(crate) fn resolve_sar(
+    raw_sar_num: i32,
+    raw_sar_den: i32,
+    rotation_degrees: i32,
+) -> (u32, u32, SarStatus) {
+    if raw_sar_num > 0 && raw_sar_den > 0 {
+        let n = raw_sar_num as u32;
+        let d = raw_sar_den as u32;
+        if rotation_degrees == 90 || rotation_degrees == 270 {
+            (d, n, SarStatus::Explicit)
+        } else {
+            (n, d, SarStatus::Explicit)
+        }
+    } else {
+        (1, 1, SarStatus::AssumedSquare)
+    }
 }
 
 type MivioCancelFn = extern "C" fn(*const c_void) -> i32;
@@ -193,12 +215,14 @@ impl FfmpegDecoder {
             }
         };
 
-        let (upright_w, upright_h, upright_sar_n, upright_sar_d) =
-            if info.rotation_degrees == 90 || info.rotation_degrees == 270 {
-                (info.height, info.width, info.sar_den, info.sar_num)
-            } else {
-                (info.width, info.height, info.sar_num, info.sar_den)
-            };
+        let (upright_w, upright_h) = if info.rotation_degrees == 90 || info.rotation_degrees == 270
+        {
+            (info.height, info.width)
+        } else {
+            (info.width, info.height)
+        };
+        let (upright_sar_n, upright_sar_d, sar_status) =
+            resolve_sar(info.raw_sar_num, info.raw_sar_den, info.rotation_degrees);
 
         let file_name = path
             .file_name()
@@ -211,9 +235,9 @@ impl FfmpegDecoder {
             path: PathBuf::from(clean_str.as_ref()),
             width: upright_w,
             height: upright_h,
-            sar_num: upright_sar_n.max(1),
-            sar_den: upright_sar_d.max(1),
-            sar_status: mivio_core::ports::SarStatus::Explicit,
+            sar_num: upright_sar_n,
+            sar_den: upright_sar_d,
+            sar_status,
             rotation_degrees: info.rotation_degrees,
             codec_name: c_buf_to_string(&info.codec_name),
             pixel_format: c_buf_to_string(&info.pixel_format),
@@ -728,5 +752,17 @@ mod tests {
         assert!(collector.collected_bytes <= 128);
         let indices: Vec<usize> = collector.collected.iter().map(|f| f.index).collect();
         assert_eq!(indices, vec![3, 4]);
+    }
+
+    #[test]
+    fn resolve_sar_marks_invalid_values_assumed_square_and_swaps_rotated_explicit() {
+        assert_eq!(resolve_sar(1, 1, 0), (1, 1, SarStatus::Explicit));
+        assert_eq!(resolve_sar(4, 3, 90), (3, 4, SarStatus::Explicit));
+        assert_eq!(resolve_sar(4, 3, 270), (3, 4, SarStatus::Explicit));
+        assert_eq!(resolve_sar(4, 3, 180), (4, 3, SarStatus::Explicit));
+        assert_eq!(resolve_sar(0, 1, 0), (1, 1, SarStatus::AssumedSquare));
+        assert_eq!(resolve_sar(0, 0, 90), (1, 1, SarStatus::AssumedSquare));
+        assert_eq!(resolve_sar(-1, 2, 0), (1, 1, SarStatus::AssumedSquare));
+        assert_eq!(resolve_sar(2, -1, 0), (1, 1, SarStatus::AssumedSquare));
     }
 }

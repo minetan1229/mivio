@@ -46,6 +46,8 @@ typedef struct {
     uint32_t height;
     uint32_t sar_num;
     uint32_t sar_den;
+    int32_t raw_sar_num;
+    int32_t raw_sar_den;
     int32_t rotation_degrees;
     int32_t tb_num;
     int32_t tb_den;
@@ -57,6 +59,8 @@ typedef struct {
     char codec_name[64];
     char pixel_format[64];
 } MivioStreamInfo;
+
+_Static_assert(sizeof(MivioStreamInfo) == 184, "MivioStreamInfo size mismatch");
 
 typedef struct {
     AVFormatContext *fmt_ctx;
@@ -257,8 +261,15 @@ int32_t mivio_ff_open(const char *path, MivioHandle **out_handle, MivioStreamInf
     out_info->height = (uint32_t)(h->codec_ctx->height > 0 ? h->codec_ctx->height : 0);
 
     AVRational sar = av_guess_sample_aspect_ratio(h->fmt_ctx, st, NULL);
-    out_info->sar_num = (uint32_t)(sar.num > 0 ? sar.num : 1);
-    out_info->sar_den = (uint32_t)(sar.den > 0 ? sar.den : 1);
+    out_info->raw_sar_num = sar.num;
+    out_info->raw_sar_den = sar.den;
+    if (sar.num > 0 && sar.den > 0) {
+        out_info->sar_num = (uint32_t)sar.num;
+        out_info->sar_den = (uint32_t)sar.den;
+    } else {
+        out_info->sar_num = 1;
+        out_info->sar_den = 1;
+    }
     out_info->rotation_degrees = extract_rotation_degrees(st);
     out_info->tb_num = st->time_base.num;
     out_info->tb_den = st->time_base.den;
