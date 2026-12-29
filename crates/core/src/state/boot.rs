@@ -62,6 +62,7 @@ impl AppState {
                     phase: cli_load_phase.unwrap_or(LoadPhase::OpeningContainer),
                     scanned_packets: cli_scanned_packets,
                     progress: cli_progress,
+                    previous: None,
                 }
             } else {
                 AppPhase::Idle

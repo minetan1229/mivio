@@ -470,3 +470,163 @@ fn playback_speed_scales_progression_and_reanchors_mid_play() {
     );
     assert_eq!(super::PlaybackSpeed::X4.faster(), super::PlaybackSpeed::X4);
 }
+
+#[test]
+fn non_destructive_reload_restores_previous_session_on_failure_and_cancel() {
+    let mut state = boot_to_ready(15, 1024);
+    let prev_gen = state.active_generation_id;
+    if let AppPhase::Ready { session, .. } = &mut state.phase {
+        session.session_id = Some("S01".to_string());
+        session.slate_alias = Some("A01".to_string());
+        session.t0_frame = Some(2);
+        session
+            .tracking
+            .confirm_center(2, 66, 0.066, crate::tracking::Point2D::new(100.0, 120.0));
+    }
+
+    let action = state.open_file(PathBuf::from("broken.mp4"));
+    assert!(matches!(action, Some(WorkerAction::StartLoad { .. })));
+    let load_gen = state.active_generation_id;
+    assert_ne!(load_gen, prev_gen);
+
+    let _ = state.handle_bg_event(
+        BgEvent::LoadFailed {
+            generation_id: load_gen,
+            error: DecodeError::DecodeFailed("corrupt".to_string()),
+        },
+        3000,
+    );
+
+    assert_eq!(state.active_generation_id, prev_gen);
+    match &state.phase {
+        AppPhase::Ready { session, .. } => {
+            assert_eq!(session.session_id.as_deref(), Some("S01"));
+            assert_eq!(session.slate_alias.as_deref(), Some("A01"));
+            assert_eq!(session.t0_frame, Some(2));
+            assert_eq!(session.tracking.confirmed_samples().len(), 1);
+        }
+        other => panic!("expected previous Ready session restored, got {other:?}"),
+    }
+    assert!(state.status_notice.is_some());
+
+    let _ = state.open_file(PathBuf::from("cancel_me.mp4"));
+    state.cancel_current();
+    assert!(matches!(state.phase, AppPhase::Ready { .. }));
+}
+
+#[test]
+fn single_step_undo_and_toast_timer_preserve_idle_cpu_zero() {
+    let mut state = boot_to_ready(15, 1024);
+    assert_eq!(state.next_repaint_delay_ms(3000), None);
+
+    if let AppPhase::Ready { session, .. } = &mut state.phase {
+        session.record_undo_point(1, "point #1");
+        session
+            .tracking
+            .confirm_center(1, 33, 0.033, crate::tracking::Point2D::new(40.0, 50.0));
+    }
+    let undone = state.undo_last_action(3000);
+    assert_eq!(undone.as_deref(), Some("point #1"));
+    assert_eq!(
+        state.next_repaint_delay_ms(3000),
+        Some(UNDO_TOAST_DURATION_MS)
+    );
+    assert_eq!(state.next_repaint_delay_ms(4000), Some(500));
+
+    let _ = state.tick(3000 + UNDO_TOAST_DURATION_MS);
+    assert!(state.status_notice.is_none());
+    assert_eq!(
+        state.next_repaint_delay_ms(3000 + UNDO_TOAST_DURATION_MS),
+        None
+    );
+
+    assert!(state.undo_last_action(5000).is_none());
+
+    state.set_t0();
+    state.set_t1();
+    assert_eq!(state.undo_last_action(5100).as_deref(), Some("t1"));
+    if let AppPhase::Ready { session, .. } = &state.phase {
+        assert_eq!(session.t0_frame, Some(0));
+        assert_eq!(session.t1_frame, None);
+    }
+}
+
+#[test]
+fn slate_alias_three_way_guard_handles_keep_reset_and_cancel() {
+    let mut state = boot_to_ready(15, 1024);
+    let AppPhase::Ready { session, .. } = &mut state.phase else {
+        panic!("expected Ready");
+    };
+    assert!(!session.request_slate_alias_change(Some("CLIP_A".to_string())));
+    assert_eq!(session.slate_alias.as_deref(), Some("CLIP_A"));
+
+    session.t0_frame = Some(1);
+    session
+        .tracking
+        .confirm_center(1, 33, 0.033, crate::tracking::Point2D::new(10.0, 20.0));
+
+    assert!(session.request_slate_alias_change(Some("CLIP_B".to_string())));
+    assert!(session.slate_alias_guard.is_some());
+    session.resolve_slate_alias_guard(SlateAliasChangeChoice::Cancel);
+    assert_eq!(session.slate_alias.as_deref(), Some("CLIP_A"));
+    assert_eq!(session.tracking.confirmed_samples().len(), 1);
+
+    assert!(session.request_slate_alias_change(Some("CLIP_B".to_string())));
+    session.resolve_slate_alias_guard(SlateAliasChangeChoice::KeepData);
+    assert_eq!(session.slate_alias.as_deref(), Some("CLIP_B"));
+    assert_eq!(session.tracking.confirmed_samples().len(), 1);
+
+    assert!(session.request_slate_alias_change(Some("CLIP_C".to_string())));
+    session.resolve_slate_alias_guard(SlateAliasChangeChoice::ResetClip);
+    assert_eq!(session.slate_alias.as_deref(), Some("CLIP_C"));
+    assert_eq!(session.tracking.confirmed_samples().len(), 0);
+    assert_eq!(session.t0_frame, None);
+}
+
+#[test]
+fn export_validation_separates_blocking_errors_from_soft_warnings() {
+    let mut state = boot_to_ready(20, 1024);
+    let gen_id = state.active_generation_id;
+    let _ = state.handle_bg_event(
+        BgEvent::VideoSha256Ready {
+            generation_id: gen_id + 99,
+            sha256: "f".repeat(64),
+        },
+        3100,
+    );
+    let AppPhase::Ready { session, .. } = &mut state.phase else {
+        panic!("expected Ready");
+    };
+    assert_eq!(session.video_sha256, VideoSha256Status::Pending);
+
+    let report = session.validate_for_export("", "bad\x07alias");
+    assert!(report.has_blocking());
+    assert!(report.has_warnings());
+    assert!(report
+        .issues
+        .contains(&ExportValidationIssue::MissingSessionId));
+    assert!(report
+        .issues
+        .iter()
+        .any(|i| matches!(i, ExportValidationIssue::InvalidSlateAlias(_))));
+
+    session.video_sha256 = VideoSha256Status::Ready("a".repeat(64));
+    session.tracking.calibration_p1 = Some(crate::tracking::Point2D::new(0.0, 0.0));
+    session.tracking.calibration_p2 = Some(crate::tracking::Point2D::new(100.0, 0.0));
+    session.tracking.calibration_length_m = 1.0;
+    for i in 0..7usize {
+        session.tracking.confirm_center(
+            i,
+            i as i64 * 33,
+            i as f64 * 0.033,
+            crate::tracking::Point2D::new(10.0 + i as f64 * 5.0, 20.0),
+        );
+    }
+    session.recompute_cfr_report();
+    let clean = session.validate_for_export("S01", "A01");
+    assert!(
+        clean.is_clean(),
+        "expected clean report, got {:?}",
+        clean.issues
+    );
+}

@@ -123,14 +123,45 @@ impl AppState {
 
     pub fn set_t0(&mut self) {
         if let AppPhase::Ready { session, .. } = &mut self.phase {
+            session.record_undo_t0("t0");
             session.t0_frame = Some(session.displayed_frame);
         }
     }
 
     pub fn clear_t0(&mut self) {
         if let AppPhase::Ready { session, .. } = &mut self.phase {
+            session.record_undo_t0("t0");
             session.t0_frame = None;
         }
+    }
+
+    pub fn set_t1(&mut self) {
+        if let AppPhase::Ready { session, .. } = &mut self.phase {
+            session.record_undo_t1("t1");
+            session.t1_frame = Some(session.displayed_frame);
+        }
+    }
+
+    pub fn clear_t1(&mut self) {
+        if let AppPhase::Ready { session, .. } = &mut self.phase {
+            session.record_undo_t1("t1");
+            session.t1_frame = None;
+        }
+    }
+
+    pub fn undo_last_action(&mut self, now_ms: u64) -> Option<String> {
+        let label = {
+            let AppPhase::Ready { session, .. } = &mut self.phase else {
+                return None;
+            };
+            session.apply_undo()?
+        };
+        self.set_timed_notice(
+            format!("Undid {label}"),
+            now_ms,
+            super::UNDO_TOAST_DURATION_MS,
+        );
+        Some(label)
     }
 
     pub fn jump_t0(&mut self) -> Option<WorkerAction> {

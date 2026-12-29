@@ -99,6 +99,7 @@ impl WorkerHandle {
             WorkerAction::SaveTrackingJson { path, content } => {
                 WorkerCommand::SaveTrackingJson { path, content }
             }
+            WorkerAction::ComputeVideoSha256 { .. } | WorkerAction::ExportBundle(_) => return,
             WorkerAction::CheckForUpdates => WorkerCommand::CheckForUpdates,
             WorkerAction::InstallUpdate(info) => WorkerCommand::InstallUpdate(info),
         };

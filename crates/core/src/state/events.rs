@@ -4,7 +4,10 @@ use std::sync::Arc;
 use crate::cache::DecodedFrame;
 use crate::ports::DecodeError;
 
-use super::{AppPhase, AppState, BgEvent, ErrorKind, LoadPhase, VideoSession, WorkerAction};
+use super::{
+    AppPhase, AppState, BgEvent, ErrorKind, LoadPhase, VideoSession, VideoSha256Status,
+    WorkerAction,
+};
 
 impl AppState {
     pub fn handle_bg_event(&mut self, event: BgEvent, now_ms: u64) -> Vec<WorkerAction> {
@@ -63,6 +66,48 @@ impl AppState {
             | BgEvent::UpdateFailed(_) => {}
             BgEvent::StatusNotice(msg) => {
                 self.status_notice = Some(msg);
+                self.notice_expires_ms = None;
+            }
+            BgEvent::VideoSha256Ready {
+                generation_id,
+                sha256,
+            } => {
+                if generation_id != self.active_generation_id {
+                    return actions;
+                }
+                if let AppPhase::Ready { session, .. } = &mut self.phase {
+                    session.video_sha256 = VideoSha256Status::Ready(sha256);
+                }
+            }
+            BgEvent::VideoSha256Failed {
+                generation_id,
+                error,
+            } => {
+                if generation_id != self.active_generation_id {
+                    return actions;
+                }
+                if let AppPhase::Ready { session, .. } = &mut self.phase {
+                    session.video_sha256 = VideoSha256Status::Failed(error);
+                }
+            }
+            BgEvent::ExportBundleComplete {
+                table_path,
+                json_path,
+            } => {
+                let t_name = table_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("table");
+                let j_name = json_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("sidecar.json");
+                self.status_notice = Some(format!("Exported {t_name} + {j_name}"));
+                self.notice_expires_ms = None;
+            }
+            BgEvent::ExportBundleFailed(err) => {
+                self.status_notice = Some(format!("Export failed: {err}"));
+                self.notice_expires_ms = None;
             }
             BgEvent::LoadProgress {
                 generation_id,
@@ -119,15 +164,18 @@ impl AppState {
                 if generation_id != self.active_generation_id {
                     return actions;
                 }
+                let video_path = metadata.path.clone();
                 let session = Box::new(VideoSession::new(
                     *metadata,
                     index,
                     frame0,
                     self.cache_budget_bytes,
                 ));
+                let mut emit_hash = false;
                 match &mut self.phase {
                     AppPhase::Booting { cli_ready, .. } => {
                         *cli_ready = Some(session);
+                        emit_hash = true;
                         self.try_advance_boot(now_ms, &mut actions);
                     }
                     AppPhase::LoadingVideo { .. } => {
@@ -135,6 +183,7 @@ impl AppState {
                             generation_id,
                             session,
                         };
+                        emit_hash = true;
                     }
                     AppPhase::Transitioning { next, .. } => {
                         if matches!(next.as_ref(), AppPhase::LoadingVideo { .. }) {
@@ -142,9 +191,17 @@ impl AppState {
                                 generation_id,
                                 session,
                             };
+                            emit_hash = true;
                         }
                     }
                     _ => {}
+                }
+                if emit_hash {
+                    actions.push(WorkerAction::ComputeVideoSha256 {
+                        generation_id,
+                        path: video_path,
+                        cancel_token: self.cancel_token.clone(),
+                    });
                 }
             }
             BgEvent::LoadFailed {
@@ -163,12 +220,27 @@ impl AppState {
                         self.try_advance_boot(now_ms, &mut actions);
                     }
                     AppPhase::LoadingVideo { .. } => {
-                        self.phase = AppPhase::Error {
-                            generation_id,
-                            kind: ErrorKind::LoadFailed,
-                            message: error.to_string(),
-                            recoverable: true,
-                        };
+                        let old = std::mem::replace(&mut self.phase, AppPhase::Idle);
+                        if let AppPhase::LoadingVideo {
+                            previous: Some((prev_gen, prev_session)),
+                            ..
+                        } = old
+                        {
+                            self.active_generation_id = prev_gen;
+                            self.phase = AppPhase::Ready {
+                                generation_id: prev_gen,
+                                session: prev_session,
+                            };
+                            self.status_notice = Some(format!("Failed to open video: {error}"));
+                            self.notice_expires_ms = None;
+                        } else {
+                            self.phase = AppPhase::Error {
+                                generation_id,
+                                kind: ErrorKind::LoadFailed,
+                                message: error.to_string(),
+                                recoverable: true,
+                            };
+                        }
                     }
                     AppPhase::Transitioning { next, .. } => {
                         if matches!(next.as_ref(), AppPhase::LoadingVideo { .. }) {

@@ -1,6 +1,13 @@
 mod boot;
 mod events;
 mod playback;
+mod session_ops;
+
+pub use session_ops::{
+    ExportBundleRequest, ExportValidationIssue, ExportValidationReport, ExportValidationSeverity,
+    SlateAliasChangeChoice, SlateAliasGuardState, UndoSnapshot, UndoTarget, VideoSha256Status,
+    YAxisDisplayMode,
+};
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +23,7 @@ use crate::update::{UpdateCheckStatus, UpdateReleaseInfo};
 pub const MIN_SPLASH_MS: u64 = 2000;
 pub const TRANSITION_MS: u64 = 160;
 pub const REPEAT_INTERVAL_MS: u64 = 33;
+pub const UNDO_TOAST_DURATION_MS: u64 = 1500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PlaybackSpeed {
@@ -142,6 +150,19 @@ pub enum BgEvent {
     UpdateCheckFinished(UpdateCheckStatus),
     UpdateLaunched(PathBuf),
     UpdateFailed(String),
+    VideoSha256Ready {
+        generation_id: u64,
+        sha256: String,
+    },
+    VideoSha256Failed {
+        generation_id: u64,
+        error: String,
+    },
+    ExportBundleComplete {
+        table_path: PathBuf,
+        json_path: PathBuf,
+    },
+    ExportBundleFailed(String),
     LoadProgress {
         generation_id: u64,
         phase: LoadPhase,
@@ -191,6 +212,12 @@ pub enum WorkerAction {
         path: PathBuf,
         content: String,
     },
+    ComputeVideoSha256 {
+        generation_id: u64,
+        path: PathBuf,
+        cancel_token: Arc<AtomicBool>,
+    },
+    ExportBundle(Box<ExportBundleRequest>),
     CheckForUpdates,
     InstallUpdate(UpdateReleaseInfo),
 }
@@ -204,6 +231,12 @@ pub struct VideoSession {
     pub displayed_frame: usize,
     pub target_frame: usize,
     pub t0_frame: Option<usize>,
+    pub t1_frame: Option<usize>,
+    pub session_id: Option<String>,
+    pub slate_alias: Option<String>,
+    pub video_sha256: VideoSha256Status,
+    pub last_undo: Option<UndoSnapshot>,
+    pub slate_alias_guard: Option<SlateAliasGuardState>,
     pub is_playing: bool,
     pub play_anchor_wall_ms: Option<u64>,
     pub play_anchor_pts: Option<i64>,
@@ -232,6 +265,12 @@ impl VideoSession {
             displayed_frame: 0,
             target_frame: 0,
             t0_frame: None,
+            t1_frame: None,
+            session_id: None,
+            slate_alias: None,
+            video_sha256: VideoSha256Status::Pending,
+            last_undo: None,
+            slate_alias_guard: None,
             is_playing: false,
             play_anchor_wall_ms: None,
             play_anchor_pts: None,
@@ -274,6 +313,7 @@ pub enum AppPhase {
         phase: LoadPhase,
         scanned_packets: u64,
         progress: Option<f32>,
+        previous: Option<(u64, Box<VideoSession>)>,
     },
     Ready {
         generation_id: u64,
@@ -296,6 +336,8 @@ pub struct AppState {
     pub hud_visible: bool,
     pub detail_panel_open: bool,
     pub status_notice: Option<String>,
+    pub notice_expires_ms: Option<u64>,
+    pub y_axis_mode: YAxisDisplayMode,
     pub cache_budget_bytes: usize,
     pub playback_speed: PlaybackSpeed,
 }
@@ -330,6 +372,8 @@ impl AppState {
             hud_visible: true,
             detail_panel_open: false,
             status_notice: None,
+            notice_expires_ms: None,
+            y_axis_mode: YAxisDisplayMode::ImageDown,
             cache_budget_bytes,
             playback_speed: PlaybackSpeed::X1,
         }
@@ -345,8 +389,18 @@ impl AppState {
         }
     }
 
+    pub fn set_timed_notice(&mut self, msg: impl Into<String>, now_ms: u64, duration_ms: u64) {
+        self.status_notice = Some(msg.into());
+        self.notice_expires_ms = Some(now_ms.saturating_add(duration_ms));
+    }
+
+    pub fn clear_notice(&mut self) {
+        self.status_notice = None;
+        self.notice_expires_ms = None;
+    }
+
     pub fn next_repaint_delay_ms(&self, now_ms: u64) -> Option<u64> {
-        match &self.phase {
+        let phase_delay = match &self.phase {
             AppPhase::Booting { .. }
             | AppPhase::Transitioning { .. }
             | AppPhase::LoadingVideo { progress: None, .. } => Some(16),
@@ -372,6 +426,15 @@ impl AppState {
                 Some(rem.clamp(2, 16))
             }
             _ => None,
+        };
+        let notice_delay = self
+            .notice_expires_ms
+            .map(|exp| exp.saturating_sub(now_ms).max(1));
+        match (phase_delay, notice_delay) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
         }
     }
 
@@ -388,6 +451,12 @@ impl AppState {
 
     pub fn tick(&mut self, now_ms: u64) -> Vec<WorkerAction> {
         let mut actions = Vec::new();
+        if let Some(exp) = self.notice_expires_ms {
+            if now_ms >= exp {
+                self.status_notice = None;
+                self.notice_expires_ms = None;
+            }
+        }
         self.try_advance_boot(now_ms, &mut actions);
 
         let finish_transition = if let AppPhase::Transitioning { started_ms, .. } = &self.phase {
@@ -429,11 +498,20 @@ impl AppState {
             _ => {}
         }
 
+        let previous = match std::mem::replace(&mut self.phase, AppPhase::Idle) {
+            AppPhase::Ready {
+                generation_id,
+                session,
+            } => Some((generation_id, session)),
+            AppPhase::LoadingVideo { previous, .. } => previous,
+            _ => None,
+        };
+
         self.cancel_token.store(true, Ordering::Release);
         self.active_generation_id += 1;
         let cancel_token = Arc::new(AtomicBool::new(false));
         self.cancel_token = cancel_token.clone();
-        self.status_notice = None;
+        self.clear_notice();
 
         self.phase = AppPhase::LoadingVideo {
             generation_id: self.active_generation_id,
@@ -441,6 +519,7 @@ impl AppState {
             phase: LoadPhase::OpeningContainer,
             scanned_packets: 0,
             progress: None,
+            previous,
         };
 
         Some(WorkerAction::StartLoad {
@@ -456,7 +535,18 @@ impl AppState {
                 self.cancel_token.store(true, Ordering::Release);
                 self.active_generation_id += 1;
                 self.cancel_token = Arc::new(AtomicBool::new(false));
-                self.phase = AppPhase::Idle;
+                let old = std::mem::replace(&mut self.phase, AppPhase::Idle);
+                if let AppPhase::LoadingVideo {
+                    previous: Some((prev_gen, prev_session)),
+                    ..
+                } = old
+                {
+                    self.active_generation_id = prev_gen;
+                    self.phase = AppPhase::Ready {
+                        generation_id: prev_gen,
+                        session: prev_session,
+                    };
+                }
             }
             AppPhase::Error {
                 recoverable: true, ..
