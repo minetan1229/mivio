@@ -60,7 +60,7 @@ typedef struct {
     char pixel_format[64];
 } MivioStreamInfo;
 
-_Static_assert(sizeof(MivioStreamInfo) == 184, "MivioStreamInfo size mismatch");
+typedef char mivio_stream_info_size_check[(sizeof(MivioStreamInfo) == 184) ? 1 : -1];
 
 typedef struct {
     AVFormatContext *fmt_ctx;
