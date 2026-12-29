@@ -120,6 +120,36 @@ pub fn format_header_csv() -> String {
     format!("{}\n", MEASUREMENT_HEADERS.join(","))
 }
 
+pub fn format_measurement_table_tsv(
+    file_name: &str,
+    table: &FrameIndexTable,
+    frame_indices: &[usize],
+    t0_frame: Option<usize>,
+) -> String {
+    let mut out = format_header_tsv();
+    for &idx in frame_indices {
+        if let Some(row) = format_measurement_tsv(file_name, table, idx, t0_frame) {
+            out.push_str(&row);
+        }
+    }
+    out
+}
+
+pub fn format_measurement_table_csv(
+    file_name: &str,
+    table: &FrameIndexTable,
+    frame_indices: &[usize],
+    t0_frame: Option<usize>,
+) -> String {
+    let mut out = format_header_csv();
+    for &idx in frame_indices {
+        if let Some(row) = format_measurement_csv(file_name, table, idx, t0_frame) {
+            out.push_str(&row);
+        }
+    }
+    out
+}
+
 fn build_row_fields(
     file_name: &str,
     table: &FrameIndexTable,
@@ -238,6 +268,23 @@ mod tests {
     }
 
     #[test]
+    fn formats_multi_row_11_column_tables_preserving_header_order() {
+        let table = sample_table();
+        let tsv_table = format_measurement_table_tsv("clip.mp4", &table, &[1, 3], Some(1));
+        let lines: Vec<&str> = tsv_table.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].split('\t').count(), 11);
+        assert_eq!(lines[0], MEASUREMENT_HEADERS.join("\t"));
+        assert!(tsv_table.ends_with('\n'));
+        assert!(!tsv_table.contains('\r'));
+
+        let csv_table = format_measurement_table_csv("clip.mp4", &table, &[0, 2], None);
+        let csv_lines: Vec<&str> = csv_table.lines().collect();
+        assert_eq!(csv_lines.len(), 3);
+        assert_eq!(csv_lines[0], MEASUREMENT_HEADERS.join(","));
+    }
+
+    #[test]
     fn hud_readout_renders_t0_and_missing_t0() {
         let table = sample_table();
         let hud0 = build_hud_readout(&table, 0, None).unwrap();
@@ -257,7 +304,7 @@ mod tests {
     fn neutralizes_spreadsheet_formula_prefix_in_file_name() {
         let table = sample_table();
         let tsv = format_measurement_tsv("=cmd|' /C calc'!A0.mp4", &table, 0, None).unwrap();
-        assert!(tsv.starts_with("'=cmd|' /C calc'!A0.mp4	"));
+        assert!(tsv.starts_with("'=cmd|' /C calc'!A0.mp4\t"));
         let csv = format_measurement_csv("+1+1.mp4", &table, 0, None).unwrap();
         assert!(csv.starts_with("'+1+1.mp4,"));
     }

@@ -60,6 +60,17 @@ impl FileDialogPort for MockDialog {
         self.last_default_json_name = Some(default_name.to_string());
         self.json_to_save.take()
     }
+
+    fn pick_export_bundle_path(
+        &mut self,
+        _initial_dir: Option<&Path>,
+        default_stem: &str,
+    ) -> Option<(PathBuf, mivio_core::ports::TableFormat)> {
+        self.last_default_json_name = Some(default_stem.to_string());
+        self.json_to_save
+            .take()
+            .map(|p| (p, mivio_core::ports::TableFormat::Tsv))
+    }
 }
 
 struct Harness {
@@ -148,6 +159,7 @@ fn sample_metadata() -> VideoMetadata {
         height: 12,
         sar_num: 1,
         sar_den: 1,
+        sar_status: mivio_core::ports::SarStatus::Explicit,
         rotation_degrees: 0,
         codec_name: "h264".to_string(),
         pixel_format: "yuv420p".to_string(),
@@ -681,7 +693,7 @@ fn export_tracking_json_emits_worker_action_with_full_schema() {
     assert_eq!(actions.len(), 1);
     match &actions[0] {
         WorkerAction::SaveTrackingJson { content, .. } => {
-            assert!(content.contains("\"schema_version\": \"1.0.0\""));
+            assert!(content.contains("\"schema_version\": \"1.1.0\""));
             assert!(content.contains("\"exported_at\": \"2026-12-23T04:26:40Z\""));
             assert!(content.contains("\"scale_px_per_m\": 200.000000"));
             assert!(content.contains("\"v0_mps\":"));

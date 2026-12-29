@@ -213,6 +213,7 @@ impl FfmpegDecoder {
             height: upright_h,
             sar_num: upright_sar_n.max(1),
             sar_den: upright_sar_d.max(1),
+            sar_status: mivio_core::ports::SarStatus::Explicit,
             rotation_degrees: info.rotation_degrees,
             codec_name: c_buf_to_string(&info.codec_name),
             pixel_format: c_buf_to_string(&info.pixel_format),

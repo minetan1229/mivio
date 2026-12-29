@@ -4,6 +4,21 @@ use crate::index::{AnomalyFlag, FrameIndexTable};
 
 pub const DEFAULT_CFR_TOLERANCE_US: i128 = 1_000;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CfrScope {
+    FullStream,
+    TrackedWindow,
+}
+
+impl CfrScope {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FullStream => "full_stream",
+            Self::TrackedWindow => "tracked_window",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PtsAnomalyFrame {
     pub frame_index: usize,
@@ -15,6 +30,7 @@ pub struct PtsAnomalyFrame {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CfrQualityReport {
+    pub scope: CfrScope,
     pub nominal_fps: Option<f64>,
     pub nominal_interval_ms: Option<f64>,
     pub tolerance_ms: f64,
@@ -27,6 +43,11 @@ pub fn evaluate_cfr_quality(
     range: Option<RangeInclusive<usize>>,
     tolerance_us: i128,
 ) -> CfrQualityReport {
+    let scope = if range.is_some() {
+        CfrScope::TrackedWindow
+    } else {
+        CfrScope::FullStream
+    };
     let tol_us = tolerance_us.max(0);
     let tolerance_ms = tol_us as f64 / 1_000.0;
     let tb = table.time_base();
@@ -35,6 +56,7 @@ pub fn evaluate_cfr_quality(
 
     let Some(d_nom) = table.nominal_delta_ticks().filter(|&d| d > 0) else {
         return CfrQualityReport {
+            scope,
             nominal_fps: None,
             nominal_interval_ms: None,
             tolerance_ms,
@@ -45,6 +67,7 @@ pub fn evaluate_cfr_quality(
 
     if tb_num <= 0 || tb_den <= 0 || table.len() < 2 {
         return CfrQualityReport {
+            scope,
             nominal_fps: None,
             nominal_interval_ms: None,
             tolerance_ms,
@@ -60,6 +83,16 @@ pub fn evaluate_cfr_quality(
     let max_idx = table.len().saturating_sub(1);
     let (start_idx, end_idx) = match range {
         Some(r) => {
+            if *r.start() >= *r.end() {
+                return CfrQualityReport {
+                    scope,
+                    nominal_fps: Some(nominal_fps),
+                    nominal_interval_ms: Some(nominal_interval_ms),
+                    tolerance_ms,
+                    cfr_valid: false,
+                    pts_anomaly_frames: Vec::new(),
+                };
+            }
             let s = r.start().saturating_add(1).min(table.len());
             let e = (*r.end()).min(max_idx);
             (s, e)
@@ -68,6 +101,7 @@ pub fn evaluate_cfr_quality(
     };
 
     let mut anomalies = Vec::new();
+    let mut evaluated_intervals = 0usize;
     if start_idx <= end_idx {
         for idx in start_idx..=end_idx {
             let Some(entry) = table.entry(idx) else {
@@ -76,6 +110,7 @@ pub fn evaluate_cfr_quality(
             let Some(delta) = entry.pts_delta_prev else {
                 continue;
             };
+            evaluated_intervals += 1;
             let diff_ticks = i128::from(delta) - d_nom_128;
             if exceeds_tolerance_us(diff_ticks, tb_num, tb_den, tol_us) {
                 let dt_ms =
@@ -106,10 +141,11 @@ pub fn evaluate_cfr_quality(
     }
 
     CfrQualityReport {
+        scope,
         nominal_fps: Some(nominal_fps),
         nominal_interval_ms: Some(nominal_interval_ms),
         tolerance_ms,
-        cfr_valid: anomalies.is_empty(),
+        cfr_valid: evaluated_intervals > 0 && anomalies.is_empty(),
         pts_anomaly_frames: anomalies,
     }
 }
@@ -161,6 +197,7 @@ mod tests {
         let pts: Vec<i64> = (0..10).map(|i| i * 1_500).collect();
         let table = make_table(tb, &pts);
         let report = evaluate_cfr_quality(&table, None, DEFAULT_CFR_TOLERANCE_US);
+        assert_eq!(report.scope, CfrScope::FullStream);
         assert!(report.cfr_valid);
         assert!(report.pts_anomaly_frames.is_empty());
         assert!((report.nominal_fps.unwrap() - 60.0).abs() < 1e-6);
@@ -199,16 +236,23 @@ mod tests {
         let pts = [0, 3_000, 4_500, 6_000, 7_500, 9_000, 10_500];
         let table = make_table(tb, &pts);
         let full = evaluate_cfr_quality(&table, None, DEFAULT_CFR_TOLERANCE_US);
+        assert_eq!(full.scope, CfrScope::FullStream);
         assert!(!full.cfr_valid);
         assert_eq!(full.pts_anomaly_frames[0].frame_index, 1);
 
         let clean_window = evaluate_cfr_quality(&table, Some(1..=6), DEFAULT_CFR_TOLERANCE_US);
+        assert_eq!(clean_window.scope, CfrScope::TrackedWindow);
         assert!(clean_window.cfr_valid);
         assert!(clean_window.pts_anomaly_frames.is_empty());
 
         let dirty_window = evaluate_cfr_quality(&table, Some(0..=5), DEFAULT_CFR_TOLERANCE_US);
         assert!(!dirty_window.cfr_valid);
         assert_eq!(dirty_window.pts_anomaly_frames.len(), 1);
+
+        let single_point_window =
+            evaluate_cfr_quality(&table, Some(2..=2), DEFAULT_CFR_TOLERANCE_US);
+        assert_eq!(single_point_window.scope, CfrScope::TrackedWindow);
+        assert!(!single_point_window.cfr_valid);
     }
 
     #[test]

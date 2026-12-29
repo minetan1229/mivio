@@ -45,6 +45,11 @@ impl Rational {
         Self::new(product, time_base.den)
     }
 
+    pub fn from_pts_diff_i128(pts_diff: i128, time_base: Self) -> Option<Self> {
+        let product = pts_diff.checked_mul(time_base.num)?;
+        Self::new(product, time_base.den)
+    }
+
     pub fn scale_round_half_away(self, scale: i128) -> Option<i128> {
         if scale <= 0 {
             return None;
@@ -162,6 +167,18 @@ pub fn format_seconds_signed(seconds: Rational, precision: TimePrecision) -> Str
     }
 }
 
+pub fn format_seconds_nanos(seconds: Rational) -> Option<String> {
+    let total_ns = seconds.scale_round_half_away(1_000_000_000)?;
+    if total_ns == 0 {
+        return Some("0.000000000".to_string());
+    }
+    let sign = if total_ns < 0 { "-" } else { "" };
+    let abs_ns = total_ns.unsigned_abs();
+    let whole = abs_ns / 1_000_000_000;
+    let frac = abs_ns % 1_000_000_000;
+    Some(format!("{sign}{whole}.{frac:09}"))
+}
+
 pub fn format_interval_ms(seconds: Rational, precision: TimePrecision) -> String {
     match precision {
         TimePrecision::Millis => {
@@ -243,6 +260,20 @@ mod tests {
         assert_eq!(format_interval_ms(one_frame, prec), "33.367");
         let neg_frame = Rational::from_pts_delta(-1, tb).unwrap();
         assert_eq!(format_seconds_signed(neg_frame, prec), "-0.033367");
+    }
+
+    #[test]
+    fn formats_seconds_to_nanosecond_precision_with_rational_math() {
+        let tb = Rational::new(1, 60).unwrap();
+        let one_frame = Rational::from_pts_delta(1, tb).unwrap();
+        assert_eq!(
+            format_seconds_nanos(one_frame).as_deref(),
+            Some("0.016666667")
+        );
+        let zero = Rational::new(0, 1).unwrap();
+        assert_eq!(format_seconds_nanos(zero).as_deref(), Some("0.000000000"));
+        let neg = Rational::new(-1, 60).unwrap();
+        assert_eq!(format_seconds_nanos(neg).as_deref(), Some("-0.016666667"));
     }
 
     #[test]

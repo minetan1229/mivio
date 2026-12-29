@@ -23,7 +23,7 @@ use mivio_core::index::StreamRateKind;
 use mivio_core::ports::{ClipboardPort, DecodeError, FileDialogPort};
 use mivio_core::sidecar_json::{
     compute_video_relative_path, format_tracking_sidecar_json, unix_secs_to_iso8601_utc,
-    SidecarExportPayload,
+    ProducerInfo, SidecarExportPayload, VideoSidecarInfo, PRODUCER_NAME,
 };
 use mivio_core::snap::{suggest_next_center, DEFAULT_SNAP_ROI_RADIUS_PX};
 use mivio_core::state::{AppPhase, AppState, BgEvent, WorkerAction};
@@ -549,17 +549,54 @@ impl MivioUi {
             .scale_px_per_m(session.metadata.sar_num, session.metadata.sar_den);
         let confirmed = session.tracking.confirmed_samples();
         let kin = tracking_panel::session_kinematics(session);
+        let tb = session.index.time_base();
+        let nominal_fps = session
+            .metadata
+            .avg_frame_rate
+            .or(session.metadata.r_frame_rate)
+            .map(|r| r.num() as f64 / r.den() as f64)
+            .unwrap_or(0.0);
+        let t0 = mivio_core::tracking::resolve_t0(&session.index, session.t0_frame, &confirmed);
+        let placeholder_sha = "0".repeat(64);
         let payload = SidecarExportPayload {
             exported_at_utc: &exported_at,
-            video_relative_path: &video_rel,
+            producer: ProducerInfo {
+                name: PRODUCER_NAME,
+                version: env!("CARGO_PKG_VERSION"),
+            },
+            video: VideoSidecarInfo {
+                relative_path: &video_rel,
+                width_px: session.metadata.width,
+                height_px: session.metadata.height,
+                rotation_deg: session.metadata.rotation_degrees,
+                time_base_num: tb.num() as i64,
+                time_base_den: tb.den() as i64,
+                first_pts_ticks: session.index.first_pts(),
+                nominal_fps,
+                sha256: &placeholder_sha,
+            },
+            sar_num: session.metadata.sar_num,
+            sar_den: session.metadata.sar_den,
+            sar_status: session.metadata.sar_status,
+            rotation_applied_to_points: true,
+            session_id: None,
+            slate_alias: None,
+            t0,
             cfr_report: &session.cfr_report,
             calibration: session.tracking.calibration_spec(),
             scale_px_per_m: scale,
             floor_line: session.tracking.floor_line(),
             tracking_points: &confirmed,
             kinematics: kin.as_ref(),
+            source_table: None,
         };
-        let content = format_tracking_sidecar_json(&payload);
+        let content = match format_tracking_sidecar_json(&payload) {
+            Ok(json) => json,
+            Err(e) => {
+                self.state.status_notice = Some(format!("Export failed: {e}"));
+                return;
+            }
+        };
         let display_name = out_path
             .file_name()
             .and_then(|s| s.to_str())

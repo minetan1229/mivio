@@ -10,6 +10,7 @@ fn sample_meta() -> VideoMetadata {
         height: 16,
         sar_num: 1,
         sar_den: 1,
+        sar_status: crate::ports::SarStatus::Explicit,
         rotation_degrees: 0,
         codec_name: "h264".to_string(),
         pixel_format: "yuv420p".to_string(),

@@ -4,8 +4,8 @@ use crate::index::FrameIndexTable;
 use crate::tracking::{sar_ratio, FlightDirection, FloorLine, Point2D, TrackingPoint};
 
 pub const MIN_TRACKING_POINTS: usize = 4;
-pub const RECOMMENDED_MIN_POINTS: usize = 5;
-pub const RECOMMENDED_MAX_POINTS: usize = 6;
+pub const RECOMMENDED_MIN_POINTS: usize = 7;
+pub const RECOMMENDED_MAX_POINTS: usize = 13;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KinematicsError {
@@ -93,7 +93,7 @@ pub fn solve_kinematics(
     let tb = table.time_base();
     let tb_num = tb.num() as f64;
     let tb_den = tb.den() as f64;
-    if tb_num <= 0.0 || tb_den <= 0.0 {
+    if tb.num() <= 0 || tb.den() <= 0 || !tb_num.is_finite() || !tb_den.is_finite() {
         return Err(KinematicsError::NonFiniteInput);
     }
 
@@ -108,6 +108,7 @@ pub fn solve_kinematics(
     let mut taus = Vec::with_capacity(ordered.len());
     let mut xs = Vec::with_capacity(ordered.len());
     let mut ys = Vec::with_capacity(ordered.len());
+    let mut prev_pts: Option<i64> = None;
 
     for point in &ordered {
         let entry = table
@@ -117,15 +118,16 @@ pub fn solve_kinematics(
         if !center.is_finite() {
             return Err(KinematicsError::NonFiniteInput);
         }
+        if let Some(prev) = prev_pts {
+            if entry.pts <= prev {
+                return Err(KinematicsError::NonMonotonicTimestamps);
+            }
+        }
+        prev_pts = Some(entry.pts);
         let dt_ticks = i128::from(entry.pts) - i128::from(t0_pts);
         let tau = (dt_ticks as f64) * tb_num / tb_den;
         if !tau.is_finite() {
             return Err(KinematicsError::NonFiniteInput);
-        }
-        if let Some(&prev_tau) = taus.last() {
-            if tau <= prev_tau {
-                return Err(KinematicsError::NonMonotonicTimestamps);
-            }
         }
         taus.push(tau);
         xs.push(center.x);
@@ -214,7 +216,7 @@ pub fn solve_kinematics(
         fit_y0_px,
         fit_vy_px_per_s,
         fit_ay_px_per_s2,
-        low_dof_warning: ordered.len() == MIN_TRACKING_POINTS,
+        low_dof_warning: (MIN_TRACKING_POINTS..RECOMMENDED_MIN_POINTS).contains(&ordered.len()),
         pitch_warning,
     })
 }
@@ -403,7 +405,7 @@ mod tests {
         let points = build_synthetic_points(
             &table,
             5,
-            6,
+            7,
             scale,
             1.0,
             8.5,
@@ -438,7 +440,7 @@ mod tests {
         let points = build_synthetic_points(
             &table,
             2,
-            5,
+            7,
             scale,
             -1.0,
             6.2,
@@ -516,25 +518,35 @@ mod tests {
     }
 
     #[test]
-    fn flags_low_dof_at_four_points_and_pitch_swap_warning() {
-        let table = make_60fps_table(10);
-        let points = build_synthetic_points(
-            &table,
-            1,
-            4,
-            300.0,
-            1.0,
-            7.0,
-            10.0,
-            -4.0,
-            Some(-170.0),
-            100.0,
-            400.0,
+    fn flags_low_dof_across_four_to_six_points_and_clears_at_seven() {
+        let table = make_60fps_table(20);
+        for count in 4..=6 {
+            let points = build_synthetic_points(
+                &table,
+                1,
+                count,
+                300.0,
+                1.0,
+                7.0,
+                10.0,
+                -4.0,
+                Some(-170.0),
+                100.0,
+                400.0,
+            );
+            let refs: Vec<&TrackingPoint> = points.iter().collect();
+            let res =
+                solve_kinematics(&table, &refs, 300.0, None, 1, 1, FlightDirection::Auto).unwrap();
+            assert!(res.low_dof_warning);
+            assert!(res.pitch_warning);
+        }
+
+        let points7 = build_synthetic_points(
+            &table, 1, 7, 300.0, 1.0, 7.0, 10.0, -4.0, None, 100.0, 400.0,
         );
-        let refs: Vec<&TrackingPoint> = points.iter().collect();
-        let res =
-            solve_kinematics(&table, &refs, 300.0, None, 1, 1, FlightDirection::Auto).unwrap();
-        assert!(res.low_dof_warning);
-        assert!(res.pitch_warning);
+        let refs7: Vec<&TrackingPoint> = points7.iter().collect();
+        let res7 =
+            solve_kinematics(&table, &refs7, 300.0, None, 1, 1, FlightDirection::Auto).unwrap();
+        assert!(!res7.low_dof_warning);
     }
 }

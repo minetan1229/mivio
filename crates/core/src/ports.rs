@@ -6,6 +6,42 @@ use crate::cache::DecodedFrame;
 use crate::index::FrameIndexTable;
 use crate::time::Rational;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SarStatus {
+    #[default]
+    Explicit,
+    AssumedSquare,
+}
+
+impl SarStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Explicit => "explicit",
+            Self::AssumedSquare => "assumed_square",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TableFormat {
+    #[default]
+    Tsv,
+    Csv,
+}
+
+impl TableFormat {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Tsv => "tsv",
+            Self::Csv => "csv",
+        }
+    }
+
+    pub const fn extension(self) -> &'static str {
+        self.as_str()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoMetadata {
     pub file_name: String,
@@ -14,6 +50,7 @@ pub struct VideoMetadata {
     pub height: u32,
     pub sar_num: u32,
     pub sar_den: u32,
+    pub sar_status: SarStatus,
     pub rotation_degrees: i32,
     pub codec_name: String,
     pub pixel_format: String,
@@ -107,4 +144,11 @@ pub trait FileDialogPort {
         initial_dir: Option<&Path>,
         default_name: &str,
     ) -> Option<PathBuf>;
+    fn pick_export_bundle_path(
+        &mut self,
+        _initial_dir: Option<&Path>,
+        _default_base_name: &str,
+    ) -> Option<(PathBuf, TableFormat)> {
+        None
+    }
 }

@@ -1,5 +1,8 @@
 use std::ops::RangeInclusive;
 
+use crate::index::FrameIndexTable;
+use crate::time::Rational;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point2D {
     pub x: f64,
@@ -22,6 +25,232 @@ pub enum FlightDirection {
     Auto,
     LeftToRight,
     RightToLeft,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum T0Source {
+    Detected,
+    Manual,
+    Unset,
+}
+
+impl T0Source {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Detected => "detected",
+            Self::Manual => "manual",
+            Self::Unset => "unset",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResolvedT0 {
+    pub frame_index: Option<usize>,
+    pub pts_ticks: Option<i64>,
+    pub pts_sec: Option<f64>,
+    pub source: T0Source,
+}
+
+impl ResolvedT0 {
+    pub const fn unset() -> Self {
+        Self {
+            frame_index: None,
+            pts_ticks: None,
+            pts_sec: None,
+            source: T0Source::Unset,
+        }
+    }
+
+    pub const fn is_set(&self) -> bool {
+        self.frame_index.is_some()
+    }
+}
+
+pub fn resolve_t0(
+    table: &FrameIndexTable,
+    manual_t0_frame: Option<usize>,
+    confirmed_points: &[&TrackingPoint],
+) -> ResolvedT0 {
+    let tb = table.time_base();
+    let first_pts = table.first_pts();
+    if let Some(frame_idx) = manual_t0_frame {
+        if let Some(entry) = table.entry(frame_idx) {
+            let pts_sec = ((i128::from(entry.pts) - i128::from(first_pts)) as f64)
+                * (tb.num() as f64)
+                / (tb.den() as f64);
+            return ResolvedT0 {
+                frame_index: Some(frame_idx),
+                pts_ticks: Some(entry.pts),
+                pts_sec: if pts_sec.is_finite() {
+                    Some(pts_sec)
+                } else {
+                    None
+                },
+                source: T0Source::Manual,
+            };
+        }
+    }
+
+    if let Some(first_pt) = confirmed_points.iter().min_by_key(|p| p.frame_index) {
+        if let Some(entry) = table.entry(first_pt.frame_index) {
+            let pts_sec = ((i128::from(entry.pts) - i128::from(first_pts)) as f64)
+                * (tb.num() as f64)
+                / (tb.den() as f64);
+            return ResolvedT0 {
+                frame_index: Some(first_pt.frame_index),
+                pts_ticks: Some(entry.pts),
+                pts_sec: if pts_sec.is_finite() {
+                    Some(pts_sec)
+                } else {
+                    None
+                },
+                source: T0Source::Detected,
+            };
+        }
+    }
+
+    ResolvedT0::unset()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TrackingWindowStatus {
+    Insufficient {
+        count: usize,
+    },
+    LowDof {
+        count: usize,
+    },
+    Recommended {
+        count: usize,
+    },
+    WindowOutOfRange {
+        count: usize,
+        dt_ols_sec: Option<f64>,
+    },
+    ExtendedForDownstream {
+        count: usize,
+    },
+}
+
+impl TrackingWindowStatus {
+    pub const fn is_recommended(self) -> bool {
+        matches!(self, Self::Recommended { .. })
+    }
+
+    pub const fn needs_warning(self) -> bool {
+        matches!(
+            self,
+            Self::Insufficient { .. } | Self::LowDof { .. } | Self::WindowOutOfRange { .. }
+        )
+    }
+}
+
+pub fn is_dt_ols_in_recommended_window(first_pts: i64, last_pts: i64, time_base: Rational) -> bool {
+    if time_base.num() <= 0 || time_base.den() <= 0 {
+        return false;
+    }
+    let Some(diff) = i128::from(last_pts).checked_sub(i128::from(first_pts)) else {
+        return false;
+    };
+    if diff <= 0 {
+        return false;
+    }
+    let Some(dt) = Rational::from_pts_diff_i128(diff, time_base) else {
+        return false;
+    };
+    let Some(lhs) = dt.num().checked_mul(1_000_000) else {
+        return false;
+    };
+    let Some(min_rhs) = dt.den().checked_mul(99_999) else {
+        return false;
+    };
+    let Some(max_rhs) = dt.den().checked_mul(200_001) else {
+        return false;
+    };
+    lhs >= min_rhs && lhs <= max_rhs
+}
+
+pub fn are_pts_ticks_strictly_increasing(points: &[&TrackingPoint]) -> bool {
+    let mut ordered: Vec<&TrackingPoint> = points.to_vec();
+    ordered.sort_by_key(|p| p.frame_index);
+    for pair in ordered.windows(2) {
+        if pair[1].pts_ticks <= pair[0].pts_ticks {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn evaluate_tracking_window_status(
+    table: &FrameIndexTable,
+    confirmed_points: &[&TrackingPoint],
+) -> TrackingWindowStatus {
+    let mut ordered: Vec<&TrackingPoint> = confirmed_points
+        .iter()
+        .copied()
+        .filter(|p| p.confirmed && p.center_px.is_some())
+        .collect();
+    ordered.sort_by_key(|p| p.frame_index);
+    let count = ordered.len();
+
+    if count < 4 {
+        return TrackingWindowStatus::Insufficient { count };
+    }
+    if count <= 6 {
+        return TrackingWindowStatus::LowDof { count };
+    }
+    if count >= 14 {
+        return TrackingWindowStatus::ExtendedForDownstream { count };
+    }
+
+    let first_pts = ordered[0].pts_ticks;
+    let last_pts = ordered[count - 1].pts_ticks;
+    let tb = table.time_base();
+    if is_dt_ols_in_recommended_window(first_pts, last_pts, tb) {
+        TrackingWindowStatus::Recommended { count }
+    } else {
+        let dt_sec = if tb.num() > 0 && tb.den() > 0 {
+            let v = ((i128::from(last_pts) - i128::from(first_pts)) as f64) * (tb.num() as f64)
+                / (tb.den() as f64);
+            if v.is_finite() {
+                Some(v)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        TrackingWindowStatus::WindowOutOfRange {
+            count,
+            dt_ols_sec: dt_sec,
+        }
+    }
+}
+
+pub fn compute_direction_unit_vector(
+    prev: Point2D,
+    curr: Point2D,
+    sar_num: u32,
+    sar_den: u32,
+) -> Option<(f64, f64)> {
+    if !prev.is_finite() || !curr.is_finite() {
+        return None;
+    }
+    let sar = sar_ratio(sar_num, sar_den);
+    let dx = (curr.x - prev.x) * sar;
+    let dy = curr.y - prev.y;
+    let norm = dx.hypot(dy);
+    if !norm.is_finite() || norm <= 1e-12 {
+        return None;
+    }
+    let ux = dx / norm;
+    let uy = dy / norm;
+    if ux.is_finite() && uy.is_finite() {
+        Some((ux, uy))
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -327,6 +556,22 @@ pub fn sar_ratio(sar_num: u32, sar_den: u32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::index::RawPacketMeta;
+
+    fn make_60fps_table(count: usize) -> FrameIndexTable {
+        let tb = Rational::new(1, 90_000).unwrap();
+        let packets: Vec<RawPacketMeta> = (0..count)
+            .map(|i| RawPacketMeta {
+                pts: Some((i as i64) * 1_500),
+                dts: Some((i as i64) * 1_500),
+                duration: Some(1_500),
+                is_keyframe: i == 0,
+                pkt_pos: Some(0),
+                pkt_size: 100,
+            })
+            .collect();
+        FrameIndexTable::from_packets(tb, &packets).unwrap()
+    }
 
     #[test]
     fn calibration_computes_scale_with_sar() {
@@ -393,5 +638,87 @@ mod tests {
         assert!(confirmed.confirmed);
         assert_eq!(confirmed.center_px, Some(Point2D::new(120.0, 200.0)));
         assert!(confirmed.candidate_px.is_none());
+    }
+
+    #[test]
+    fn evaluates_dt_ols_window_boundaries_and_4_tier_status() {
+        let table = make_60fps_table(20);
+        let tb = table.time_base();
+        assert!(is_dt_ols_in_recommended_window(0, 9_000, tb));
+        assert!(is_dt_ols_in_recommended_window(0, 18_000, tb));
+        assert!(!is_dt_ols_in_recommended_window(0, 7_500, tb));
+        assert!(!is_dt_ols_in_recommended_window(0, 19_500, tb));
+
+        let make_pts = |n: usize| -> Vec<TrackingPoint> {
+            (0..n)
+                .map(|i| TrackingPoint {
+                    frame_index: i,
+                    pts_ticks: (i as i64) * 1_500,
+                    pts_sec: (i as f64) / 60.0,
+                    center_px: Some(Point2D::new(100.0 + i as f64 * 10.0, 200.0)),
+                    candidate_px: None,
+                    nose_px: None,
+                    tail_px: None,
+                    confirmed: true,
+                })
+                .collect()
+        };
+
+        let p3 = make_pts(3);
+        let r3: Vec<&TrackingPoint> = p3.iter().collect();
+        assert_eq!(
+            evaluate_tracking_window_status(&table, &r3),
+            TrackingWindowStatus::Insufficient { count: 3 }
+        );
+
+        let p6 = make_pts(6);
+        let r6: Vec<&TrackingPoint> = p6.iter().collect();
+        assert_eq!(
+            evaluate_tracking_window_status(&table, &r6),
+            TrackingWindowStatus::LowDof { count: 6 }
+        );
+
+        let p7 = make_pts(7);
+        let r7: Vec<&TrackingPoint> = p7.iter().collect();
+        assert_eq!(
+            evaluate_tracking_window_status(&table, &r7),
+            TrackingWindowStatus::Recommended { count: 7 }
+        );
+
+        let p13 = make_pts(13);
+        let r13: Vec<&TrackingPoint> = p13.iter().collect();
+        assert_eq!(
+            evaluate_tracking_window_status(&table, &r13),
+            TrackingWindowStatus::Recommended { count: 13 }
+        );
+
+        let p14 = make_pts(14);
+        let r14: Vec<&TrackingPoint> = p14.iter().collect();
+        assert_eq!(
+            evaluate_tracking_window_status(&table, &r14),
+            TrackingWindowStatus::ExtendedForDownstream { count: 14 }
+        );
+    }
+
+    #[test]
+    fn direction_unit_vector_handles_zero_and_non_finite_and_sar() {
+        assert_eq!(
+            compute_direction_unit_vector(Point2D::new(10.0, 20.0), Point2D::new(10.0, 20.0), 1, 1),
+            None
+        );
+        assert_eq!(
+            compute_direction_unit_vector(
+                Point2D::new(f64::NAN, 0.0),
+                Point2D::new(1.0, 0.0),
+                1,
+                1
+            ),
+            None
+        );
+        let (ux, uy) =
+            compute_direction_unit_vector(Point2D::new(0.0, 0.0), Point2D::new(3.0, 4.0), 4, 3)
+                .unwrap();
+        assert!((ux - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-9);
+        assert!((uy - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-9);
     }
 }

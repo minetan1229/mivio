@@ -202,6 +202,33 @@ impl FileDialogPort for OsFileDialog {
         }
         dialog.save_file()
     }
+
+    fn pick_export_bundle_path(
+        &mut self,
+        initial_dir: Option<&Path>,
+        default_stem: &str,
+    ) -> Option<(PathBuf, mivio_core::ports::TableFormat)> {
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter("TSV Table + JSON Sidecar", &["tsv"])
+            .add_filter("CSV Table + JSON Sidecar", &["csv"])
+            .set_file_name(format!("{default_stem}.tsv"));
+        if let Some(dir) = initial_dir {
+            if dir.exists() {
+                dialog = dialog.set_directory(dir);
+            }
+        }
+        let path = dialog.save_file()?;
+        let format = match path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("csv") => mivio_core::ports::TableFormat::Csv,
+            _ => mivio_core::ports::TableFormat::Tsv,
+        };
+        Some((path, format))
+    }
 }
 
 pub fn save_text_file(path: &Path, content: &str) -> Result<(), String> {
