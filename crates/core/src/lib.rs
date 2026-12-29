@@ -1,6 +1,7 @@
 pub mod cache;
 pub mod cfr_quality;
 pub mod format;
+pub mod format_metrics;
 pub mod identifier;
 pub mod index;
 pub mod kinematics;

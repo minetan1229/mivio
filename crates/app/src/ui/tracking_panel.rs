@@ -120,7 +120,7 @@ impl MivioUi {
         studio_card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(self.tr("0. Clip Identifiers", "0. クリップ識別子"))
+                    RichText::new(self.tk(super::i18n::TextKey::ClipIdentifiersTitle))
                         .font(theme::ui_bold_font_id(12.0))
                         .color(theme::TEXT_PRIMARY),
                 );
@@ -128,7 +128,7 @@ impl MivioUi {
                     if can_undo
                         && studio_button(
                             ui,
-                            self.tr("Undo (Ctrl+Z)", "1手戻す (Ctrl+Z)"),
+                            self.tk(super::i18n::TextKey::UndoShortcutLabel),
                             ButtonKind::Ghost,
                             Vec2::new(0.0, 22.0),
                         )
@@ -225,10 +225,7 @@ impl MivioUi {
             ui.add_space(6.0);
             if studio_button(
                 ui,
-                self.tr(
-                    "Export Bundle (TSV/CSV + JSON 1.1.0)",
-                    "一括エクスポート (TSV/CSV + JSON 1.1.0)",
-                ),
+                self.tk(super::i18n::TextKey::ExportBundlePrimary),
                 ButtonKind::Primary,
                 Vec2::new(ui.available_width(), 28.0),
             )
@@ -887,13 +884,9 @@ fn render_kinematics_hero(ui: &mut egui::Ui, kin: &KinematicsResult, is_ja: bool
     if kin.low_dof_warning {
         ui.add_space(4.0);
         ui.label(
-            RichText::new(if is_ja {
-                "低自由度警告 (4〜6点): 7〜13点推奨"
-            } else {
-                "Low DoF (4–6 pts): 7–13 pts recommended"
-            })
-            .small()
-            .color(theme::STATUS_WARN),
+            RichText::new(super::i18n::TextKey::LowDofWarningBanner.text(is_ja))
+                .small()
+                .color(theme::STATUS_WARN),
         );
     }
     if kin.pitch_warning {

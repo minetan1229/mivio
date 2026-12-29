@@ -2,6 +2,24 @@
 
 All notable changes to `mivio` are documented in this file.
 
+## [1.2.12] - 2026-12-29
+
+### Added
+- **Sidecar JSON `"1.1.0"` Data Contract (`REQ-MIV-001` / `002` / `003`)**:
+  - Updated `SIDECAR_SCHEMA_VERSION` to `"1.1.0"` with full fixed-key serialization (no key omission; explicit `null` for optional/absent values).
+  - Added `producer.{name,version}`, `video.{width_px,height_px,rotation_deg,time_base_num,time_base_den,first_pts_ticks,nominal_fps,sha256}`, `sar_status` (`"explicit"` | `"assumed_square"`), structured `coordinate_space` (`pixel_center_half_integer`, `sar_normalization: "scale_x_by_sar"`), `cfr_scope`, independent top-level `t0.{frame_index,pts_ticks,pts_sec,source}`, and `source_table.{format,sha256}`.
+  - Upgraded `pts_sec` and `t0.pts_sec` to rational nanosecond precision (`:.9`) using pure `i128` arithmetic, with integer `pts_ticks` strict-monotonicity verification.
+  - Updated recommended tracking window to `7..=13` points (`low_dof_warning` for `4..=6` points; `14+` exported uncapped for downstream `t0`-window trimming).
+- **Single-Clip Measurement UX (`REQ-MIV-004` / `005` / `006`)**:
+  - Added slim 1-row 26px bottom status bar with 5 clickable chips (ID, Scale, Points, CFR/SAR, Export) and Canvas-First top-bar warning badge count when the right dock is closed.
+  - Added pure egui-free 2D direction visualization (`viewport_primitives.rs`): fading trail, midpoint chevrons, clamped velocity arrow, angle/speed inline pill tag, and fixed screen-space compass with visual-only `Y↓`/`Y↑` toggle.
+  - Added 1-step Undo (`Ctrl+Z` / button) with a 1500ms non-modal toast preserving Idle CPU 0%.
+  - Added `session_id` / `slate_alias` inputs with ICU4X Unicode NFC normalization, control/bidi/invisible character validation, and `slate_alias` 3-way guard modal (Keep Data / Reset Clip / Cancel).
+  - Added non-destructive video switch recovery (preserves active session on load failure or cancel) and Export Bundle (`Ctrl+E`) with pre-export soft-block validation modal and dedicated non-blocking `mivio-sha256` / `mivio-export` threads with atomic temp-file writes.
+- **Guardrails & Maintainability**:
+  - Added `crates/core/src/format_metrics.rs` and exhaustive `crates/app/src/ui/i18n.rs`.
+  - Strengthened `tools/check_guardrails.py` to enforce zero dependencies in `crates/core/Cargo.toml` and zero `egui`/`eframe` imports in `viewport_primitives.rs`.
+
 ## [1.2.11] - 2026-12-25
 
 ### Changed

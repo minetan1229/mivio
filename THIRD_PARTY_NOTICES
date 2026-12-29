@@ -65,3 +65,5 @@ via `cargo-about` and bundled in:
 To regenerate this file locally from source:
 
   cargo about generate --config about.toml --target x86_64-pc-windows-msvc about.hbs -o licenses/THIRD_PARTY_RUST_LICENSES.txt
+
+- icu_normalizer (Unicode-3.0) - Unicode NFC normalization for clip identifiers (https://github.com/unicode-org/icu4x)

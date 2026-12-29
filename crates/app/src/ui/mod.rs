@@ -1,6 +1,7 @@
 mod boot;
 mod components;
 mod export_modal;
+mod i18n;
 mod input;
 mod inspector;
 mod status_bar;
@@ -173,6 +174,10 @@ impl MivioUi {
         } else {
             en
         }
+    }
+
+    pub(super) fn tk(&self, key: i18n::TextKey) -> &'static str {
+        key.text(self.prefs.language.is_ja())
     }
 
     pub fn enter_tracking_workspace(&mut self) {

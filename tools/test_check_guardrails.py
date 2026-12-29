@@ -49,6 +49,21 @@ class TestGuardrails(unittest.TestCase):
             rules = sorted(v.rule for v in check_repository(root))
             self.assertEqual(rules, ["no_float_time", "theme_token_only"])
 
+    def test_flags_egui_in_viewport_primitives_and_core_dependencies(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            vp = root / "crates/app/src/ui/viewport_primitives.rs"
+            vp.parent.mkdir(parents=True)
+            vp.write_text("use egui::Pos2;\n", encoding="utf-8")
+            cargo = root / "crates/core/Cargo.toml"
+            cargo.parent.mkdir(parents=True)
+            cargo.write_text(
+                '[package]\nname = "mivio-core"\n\n[dependencies]\nserde = "1"\n',
+                encoding="utf-8",
+            )
+            rules = sorted(v.rule for v in check_repository(root))
+            self.assertEqual(rules, ["core_zero_dependencies", "no_egui_in_viewport_primitives"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -38,10 +38,7 @@ impl MivioUi {
         }
 
         let title = self
-            .tr(
-                "Slate Alias Changed on Measured Clip",
-                "計測済みクリップの slate_alias が変更されました",
-            )
+            .tk(super::i18n::TextKey::SlateAliasGuardTitle)
             .to_string();
         let prev_label = prev_val.as_deref().unwrap_or("(none)");
         let next_label = next_val.as_deref().unwrap_or("(none)");
@@ -81,7 +78,7 @@ impl MivioUi {
                 ui.horizontal(|ui| {
                     if studio_button(
                         ui,
-                        self.tr("Keep Data", "データを保持"),
+                        self.tk(super::i18n::TextKey::KeepData),
                         ButtonKind::Primary,
                         Vec2::new(96.0, 28.0),
                     )
@@ -91,7 +88,7 @@ impl MivioUi {
                     }
                     if studio_button(
                         ui,
-                        self.tr("Reset Clip", "計測をリセット"),
+                        self.tk(super::i18n::TextKey::ResetClip),
                         ButtonKind::Secondary,
                         Vec2::new(96.0, 28.0),
                     )
@@ -101,7 +98,7 @@ impl MivioUi {
                     }
                     if studio_button(
                         ui,
-                        self.tr("Cancel", "キャンセル"),
+                        self.tk(super::i18n::TextKey::Cancel),
                         ButtonKind::Ghost,
                         Vec2::new(80.0, 28.0),
                     )
@@ -142,12 +139,9 @@ impl MivioUi {
 
         let has_blocking = report.has_blocking();
         let title = if has_blocking {
-            self.tr(
-                "Export Blocked — Fix Required",
-                "エクスポート不可 — 修正が必要",
-            )
+            self.tk(super::i18n::TextKey::ExportBlockedTitle)
         } else {
-            self.tr("Export Warnings", "エクスポート前の確認事項")
+            self.tk(super::i18n::TextKey::ExportWarningsTitle)
         };
 
         egui::Window::new(title)
@@ -179,7 +173,7 @@ impl MivioUi {
                 ui.horizontal(|ui| {
                     if studio_button(
                         ui,
-                        self.tr("Return to Fix (Enter)", "修正に戻る (Enter)"),
+                        self.tk(super::i18n::TextKey::ReturnToFixEnter),
                         ButtonKind::Primary,
                         Vec2::new(140.0, 28.0),
                     )
@@ -190,7 +184,7 @@ impl MivioUi {
                     if !has_blocking
                         && studio_button(
                             ui,
-                            self.tr("Export Anyway", "このまま出力"),
+                            self.tk(super::i18n::TextKey::ExportAnyway),
                             ButtonKind::Secondary,
                             Vec2::new(120.0, 28.0),
                         )

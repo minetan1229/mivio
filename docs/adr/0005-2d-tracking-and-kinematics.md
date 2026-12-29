@@ -44,3 +44,11 @@ Accepted
 - Zero new external crates or license/notice changes.
 - All existing 11-column TSV/CSV outputs, `FrameIndexTable` semantics, and CI guardrails remain intact.
 - Full raw inputs (calibration points, floor line, per-frame pixel coordinates and PTS) are exported alongside computed kinematics for independent external verification.
+
+## v1.2.12 Addendum: Sidecar JSON "1.1.0" Contract & Single-Clip Measurement UX
+
+- **Schema `"1.1.0"` & Explicit `null` Policy**: `SIDECAR_SCHEMA_VERSION` is bumped to `"1.1.0"`. Every non-nullable and nullable required key is always emitted (no `skip_serializing_if`) so downstream consumers (`milcy_alg_v2`) can distinguish schema bugs from valid missing values and Fail Fast on version mismatch.
+- **Rational Time & Nanosecond Precision (`:.9`)**: `video.time_base_num`, `video.time_base_den`, `video.first_pts_ticks`, and `tracking_points[].pts_ticks` are the primary rational truth; `pts_sec` and `t0.pts_sec` are derived via exact `i128` rational arithmetic to 9 decimal places (`:.9`), preventing microsecond rounding flips near `Δt_ols ∈ [0.10 - 1e-6, 0.20 + 1e-6] s`.
+- **Coordinate Responsibility Boundary**: `mivio` exports upright raw pixel coordinates (`origin: "top_left"`, `y_axis: "down"`, `pixel_center_convention: "pixel_center_half_integer"`, `sar_applied_to_raw_points: false`, `sar_applied_to_scale: true`, `sar_normalization: "scale_x_by_sar"`, `rotation_applied_to_points: true`) along with `sar_status: "explicit" | "assumed_square"` (safe `1:1` fallback when FFmpeg reports missing/invalid SAR). Downstream `milcy_alg_v2` applies isotropic SAR scaling to raw points once at ingestion and flips Y upward.
+- **Independent Top-Level `t0` & `7..=13` Point Convention**: Top-level `t0` (`frame_index`, `pts_ticks`, `pts_sec`, `source: "detected" | "manual" | "unset"`) is emitted even when `kinematics` is `null`. Recommended window is `7..=13` points (`4..=6` emits `low_dof_warning`; `14+` points are exported uncapped for downstream `t0`-anchored windowing).
+- **Non-Blocking Export Bundle & Idle CPU 0%**: Video SHA-256 and atomic TSV/CSV + JSON `"1.1.0"` bundle writes run on dedicated `mivio-sha256` and `mivio-export` threads so the decoder worker and UI thread never block. The 1-step Undo toast expires via an idempotent 1500ms `request_repaint_after` timer and returns to zero polling once cleared.

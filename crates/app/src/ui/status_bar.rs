@@ -23,7 +23,7 @@ impl MivioUi {
             (Some(s), Some(a)) => format!("{s} / {a}"),
             (Some(s), None) => format!("{s} / --"),
             (None, Some(a)) => format!("-- / {a}"),
-            (None, None) => self.tr("ID: Unset", "ID: 未設定").to_string(),
+            (None, None) => self.tk(super::i18n::TextKey::StatusIdUnset).to_string(),
         };
 
         let scale_opt = session
@@ -31,7 +31,7 @@ impl MivioUi {
             .scale_px_per_m(session.metadata.sar_num, session.metadata.sar_den);
         let scale_text = match scale_opt {
             Some(px_m) => format!("{px_m:.1} px/m"),
-            None => self.tr("Scale: Unset", "縮尺: 未設定").to_string(),
+            None => self.tk(super::i18n::TextKey::StatusScaleUnset).to_string(),
         };
 
         let confirmed = session.tracking.confirmed_samples();
@@ -76,7 +76,8 @@ impl MivioUi {
         let report = session.validate_for_export(&self.session_id_input, &self.slate_alias_input);
         let (export_text, export_color) = if report.has_blocking() {
             (
-                self.tr("Export: Blocked", "出力: 要修正").to_string(),
+                self.tk(super::i18n::TextKey::StatusExportBlocked)
+                    .to_string(),
                 theme::STATUS_ERR,
             )
         } else if report.has_warnings() {
@@ -90,7 +91,7 @@ impl MivioUi {
             )
         } else {
             (
-                self.tr("Export Ready", "一括出力 OK").to_string(),
+                self.tk(super::i18n::TextKey::StatusExportReady).to_string(),
                 theme::ACCENT_PRIMARY,
             )
         };

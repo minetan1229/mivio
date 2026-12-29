@@ -17,6 +17,7 @@ class GuardViolation:
 COLOR32_PATTERN = re.compile(r"\bColor32::from_[a-z0-9_]+\b")
 SLEEP_PATTERN = re.compile(r"\b(?:std::)?thread::sleep\b")
 FLOAT_TYPE_PATTERN = re.compile(r"\b(?:f32|f64)\b")
+EGUI_IMPORT_PATTERN = re.compile(r"\b(?:egui|eframe)\b")
 
 
 def check_file(path: pathlib.Path, rel: pathlib.Path) -> list[GuardViolation]:
@@ -53,6 +54,15 @@ def check_file(path: pathlib.Path, rel: pathlib.Path) -> list[GuardViolation]:
                     "Floating-point type forbidden in core time/index/format",
                 )
             )
+        if rel_posix == "crates/app/src/ui/viewport_primitives.rs" and EGUI_IMPORT_PATTERN.search(text):
+            violations.append(
+                GuardViolation(
+                    rel,
+                    idx,
+                    "no_egui_in_viewport_primitives",
+                    "egui/eframe dependency forbidden in viewport_primitives.rs",
+                )
+            )
 
     return violations
 
@@ -65,6 +75,31 @@ def check_repository(root: pathlib.Path) -> list[GuardViolation]:
     for rs_file in sorted(crates_dir.rglob("*.rs")):
         rel = rs_file.relative_to(root)
         violations.extend(check_file(rs_file, rel))
+    core_cargo = root / "crates/core/Cargo.toml"
+    if core_cargo.exists():
+        violations.extend(check_core_zero_dependencies(core_cargo, core_cargo.relative_to(root)))
+    return violations
+
+
+def check_core_zero_dependencies(path: pathlib.Path, rel: pathlib.Path) -> list[GuardViolation]:
+    violations: list[GuardViolation] = []
+    in_deps = False
+    for idx, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("["):
+            in_deps = line == "[dependencies]"
+            continue
+        if in_deps and "=" in line:
+            violations.append(
+                GuardViolation(
+                    rel,
+                    idx,
+                    "core_zero_dependencies",
+                    "External dependency forbidden in crates/core/Cargo.toml",
+                )
+            )
     return violations
 
 
